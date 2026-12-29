@@ -490,7 +490,7 @@ test "on Windows, the parents of a directory end at a stop in another spelling" 
         let at = dirs[dirs.len() - 1].clone()
         t.show("start", at)
         t.show("stop", stop)
-        while next_dir(.Windows, at, .Some(stop.clone())) is .Some(parent) { at = parent.clone() }
+        while next_dir(.Windows, at, .Some(stop)) is .Some(parent) { at = parent.to_owned() }
         at == dirs[last]
     }
 }

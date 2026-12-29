@@ -10,6 +10,13 @@ priv fn file(tmp: std.r#test.TempDir, rel: str) needs { std.sys.Fs } fails { std
     std.sys.write_text(path, "")?
 }
 
+/// The path that a search looks at for `name` in `dir`.
+priv fn join(flavor: std.path.PathFlavor, dir: str, name: str) -> str {
+    let path = std.path.OsPath.from_str("an older and longer path in the same buffer")
+    set_path(mut path, flavor, dir, name)
+    path.to_str_lossy()
+}
+
 /// The errors of a search as one type.
 @derive(Eq, Show)
 priv enum Failure {
@@ -260,6 +267,22 @@ test "a name with a backslash or a colon is invalid on Windows" {
         assert (try check_name(.Posix, name, 0)).is_ok()
     }
     assert (try check_name(.Windows, ".config/app.toml", 0)).is_ok()
+}
+
+test "a bad byte is found in parts of every length" {
+    let bad_bytes: [(str, u8); 3] = [("\0", 0), ("\\", '\\'), (":", ':')]
+    for len in 1..20 {
+        for i in 0..len {
+            for (bad, byte) in bad_bytes {
+                let name = "ab/${"c".repeat(i)}$bad${"c".repeat(len - 1 - i)}/d\0"
+                let first: Error = .BadByte { index: 0, at: 3 + i, byte }
+                assert (try check_name(.Windows, name, 0)).err() == .Some(first)
+                let on_posix: Error = if byte == 0 { first } else { .BadByte { index: 0, at: len + 5, byte: 0 } }
+                assert (try check_name(.Posix, name, 0)).err() == .Some(on_posix)
+            }
+        }
+        assert (try check_name(.Posix, "${"c".repeat(len)}/", 0)).err() == .Some(.EmptyPart { index: 0, at: len + 1 })
+    }
 }
 
 test "on Windows, a name with several parts is joined with backslashes" {

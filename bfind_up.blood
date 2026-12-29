@@ -70,7 +70,12 @@ pub fn find(names: [str], start: str, options: Options = .{}) -> Option<str>
     needs { std.sys.Fs }
     fails { Error, std.sys.IoError }
 {
-    search(names, start, options, true)?.get_cloned(0)
+    let nearest: Option<str> = .None
+    search(names, start, options) { move path =>
+        nearest = .Some(path)
+        false
+    }?
+    nearest
 }
 
 /// Returns the paths of all matches for `names`, or an empty `Vec` if there is no match.
@@ -83,10 +88,16 @@ pub fn find_all(names: [str], start: str, options: Options = .{}) -> Vec<str>
     needs { std.sys.Fs }
     fails { Error, std.sys.IoError }
 {
-    search(names, start, options, false)?
+    let found: Vec<str> = []
+    search(names, start, options) { move path =>
+        found.push(path)
+        true
+    }?
+    found
 }
 
-priv fn search(names: [str], start: str, options: Options, first_only: bool) -> Vec<str>
+/// Calls `on_match` for each match, until it returns `false`.
+priv fn search(names: [str], start: str, options: Options, on_match: |move str| -> bool)
     needs { std.sys.Fs }
     fails { Error, std.sys.IoError }
 {
@@ -94,72 +105,77 @@ priv fn search(names: [str], start: str, options: Options, first_only: bool) -> 
     for i in 0..names.len() {
         check_name(flavor, names[i], i)?
     }
-    let dir = std.sys.Fs.resolve(start)?
-    if std.sys.Fs.stat(dir)?.kind != .Dir {
-        dir = std.path.parent_in(flavor, dir) ?? dir
-    }
-    let last: Option<str> = .None
+    let from = std.sys.Fs.resolve(start)?
+    let path = std.path.OsPath.new()
+    let dir: view str = from
+    if std.sys.Fs.stat(from)?.kind != .Dir { dir = std.path.parent_view_in(flavor, from) ?? from }
+    let resolved = ""
+    let last: Option<view str> = .None
     if options.stop is .Some(stop) {
-        let resolved = std.sys.Fs.resolve(stop)?
-        if resolved != dir && !std.path.is_under_in(flavor, dir, resolved) {
-            fail .StopOutside
-        }
-        last = .Some(move resolved)
+        resolved = std.sys.Fs.resolve(stop)?
+        if resolved != dir && !std.path.is_under_in(flavor, dir, resolved) { fail .StopOutside }
+        last = .Some(resolved)
     }
-    let found: Vec<str> = []
     while true {
         for name in names {
-            let path = join(flavor, dir, name)
-            if matches(path, options.kind)? {
-                found.push(move path)
-                if first_only { return found }
-            }
+            set_path(mut path, flavor, dir, name)
+            if matches(kind_at(path), options.kind)? && !on_match(path.to_str_lossy()) { return }
         }
         let .Some(parent) = next_dir(flavor, dir, last) else { break }
         dir = parent
     }
-    found
 }
 
 /// `index` is the position of `name` in `names`.
 priv fn check_name(flavor: std.path.PathFlavor, name: str, index: u64) fails { Error } {
+    let bytes: [u8] = name
     let at: u64 = 0
-    for part in name.split_views("/") {
-        if part.is_empty() { fail .EmptyPart { index, at } }
-        if part == "." || part == ".." { fail .DotPart { index, at } }
-        for i in 0..part.len() {
-            let byte = part.byte(i)
-            // On Windows, `\` also separates parts, and `:` can select another drive.
-            if byte == 0 || (flavor == .Windows && (byte == '\\' || byte == ':')) {
-                fail .BadByte { index, at: at + i, byte }
-            }
-        }
-        at += part.len() + 1
+    while true {
+        // The end of the part, or a NUL byte in it. Most parts are too short for `find_byte2`.
+        let end = at
+        while end < bytes.len() && end < at + 8 && bytes[end] != '/' && bytes[end] != 0 { end += 1 }
+        if end == at + 8 { end = std.bytes.find_byte2(bytes, end, bytes.len(), '/', 0) }
+        // On Windows, `\` also separates parts, and `:` can select another drive.
+        let bad = if flavor == .Windows { std.bytes.find_byte2(bytes, at, end, '\\', ':') } else { end }
+        if bad < bytes.len() && bytes[bad] != '/' { fail .BadByte { index, at: bad, byte: bytes[bad] } }
+        if end == at { fail .EmptyPart { index, at } }
+        if bytes[at] == '.' && (end == at + 1 || (end == at + 2 && bytes[at + 1] == '.')) { fail .DotPart { index, at } }
+        if end == bytes.len() { break }
+        at = end + 1
     }
 }
 
 /// The parent of `dir`, or `.None` after `stop` and after the filesystem root.
-priv fn next_dir(flavor: std.path.PathFlavor, dir: str, stop: Option<str>) -> Option<str> {
+priv fn next_dir(flavor: std.path.PathFlavor, dir: str, stop: Option<view str>) -> Option<view str> from { dir } {
     // Not `stop == dir`: on Windows, `is_under_in` ignores case, and the search must not pass `stop`.
     if stop is .Some(last) && !std.path.is_under_in(flavor, dir, last) { return .None }
-    (try std.path.parent_in(flavor, dir)).ok()
+    std.path.parent_view_in(flavor, dir)
 }
 
-priv fn join(flavor: std.path.PathFlavor, dir: str, name: str) -> str {
+/// Makes `path` the path of `name` in `dir`. Its buffer is used again.
+priv fn set_path(mut path: std.path.OsPath, flavor: std.path.PathFlavor, dir: str, name: str) {
+    let raw = std.path.OsPath.into_bytes(std.mem.take(mut path))
+    raw.clear()
+    raw.push_str(dir)
+    path = std.path.OsPath.from_owned_bytes(move raw)
     // Below a `\\?\` directory, Windows does not accept `/`.
-    if flavor == .Windows { return std.path.join_in(flavor, dir, name.replace("/", "\\")) }
-    std.path.join_in(flavor, dir, name)
+    if flavor == .Windows { path.push_str_in(flavor, name.replace("/", "\\")) } else { path.push_str_in(flavor, name) }
 }
 
-priv fn matches(path: str, kind: Kind) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
-    let found = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) catch {
+/// What `path` is. Links are followed.
+priv fn kind_at(path: std.path.OsPath) -> Result<std.sys.FileKind, std.sys.IoError> needs { std.sys.Fs } {
+    try { std.sys.Fs.stat_follow_os(path)?.kind }
+}
+
+priv fn matches(found: Result<std.sys.FileKind, std.sys.IoError>, kind: Kind) -> bool fails { std.sys.IoError } {
+    match found {
+        .Ok(it) => match kind {
+            .File => it == .File,
+            .Dir => it == .Dir,
+            .Either => it == .File || it == .Dir,
+        },
         // `NotDir`: the name has several parts, and one that must be a directory is a file.
-        std.sys.IoError { kind: .NotFound | .NotDir, .. } => return false
-        e => fail e
-    }
-    match kind {
-        .File => found.kind == .File,
-        .Dir => found.kind == .Dir,
-        .Either => found.kind == .File || found.kind == .Dir,
+        .Err(e) if e.kind == .NotFound || e.kind == .NotDir => false,
+        .Err(e) => fail e.clone(),
     }
 }
