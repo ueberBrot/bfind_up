@@ -107,8 +107,24 @@ priv fn search(names: [str], start: str, options: Options, on_match: |move str| 
     }
     let from = std.sys.Fs.resolve(start)?
     let path = std.path.OsPath.new()
-    let dir: view str = from
-    if std.sys.Fs.stat(from)?.kind != .Dir { dir = std.path.parent_view_in(flavor, from) ?? from }
+    let is_dir = true
+    // What the first name is, if the check of `from` has already found it.
+    let first: Option<Result<std.sys.FileKind, std.sys.IoError>> = .None
+    if flavor != .Posix || names.is_empty() || names[0].contains("/") {
+        is_dir = std.sys.Fs.stat(from)?.kind == .Dir
+    } else {
+        // If the first name is there, `from` is a directory and needs no `stat` of its own.
+        set_path(mut path, flavor, from, names[0])
+        match try std.sys.Fs.stat_os(path) {
+            .Ok(found) => if found.kind != .Symlink { first = .Some(.Ok(found.kind)) },
+            .Err(e) if e.kind == .NotDir => is_dir = false,
+            .Err(e) => {
+                is_dir = std.sys.Fs.stat(from)?.kind == .Dir
+                if is_dir { first = .Some(.Err(e)) }
+            }
+        }
+    }
+    let dir: view str = if is_dir { from } else { std.path.parent_view_in(flavor, from) ?? from }
     let resolved = ""
     let last: Option<view str> = .None
     if options.stop is .Some(stop) {
@@ -119,7 +135,8 @@ priv fn search(names: [str], start: str, options: Options, on_match: |move str| 
     while true {
         for name in names {
             set_path(mut path, flavor, dir, name)
-            if matches(kind_at(path), options.kind)? && !on_match(path.to_str_lossy()) { return }
+            let found = std.mem.take(mut first) ?? kind_at(path)
+            if matches(found, options.kind)? && !on_match(path.to_str_lossy()) { return }
         }
         let .Some(parent) = next_dir(flavor, dir, last) else { break }
         dir = parent

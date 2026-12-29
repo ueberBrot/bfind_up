@@ -386,3 +386,85 @@ test "a start or stop with a symlink that is not UTF-8 is invalid" {
         assert find(["link"], tmp.path(), stop: .Some(tmp.path().clone()))? == .None
     }
 }
+
+test "the first mistake decides the error" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("bfind_up")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        file(tmp, "marker")?
+        let (root, missing, link) = (tmp.path().clone(), tmp.join("missing")?, tmp.join("loop")?)
+        std.sys.Fs.symlink(link, link)?
+        for stop in [root.clone(), missing.clone(), link.clone(), "/", "."] {
+            assert failure(["marker"], missing, stop: .Some(stop.clone())) == .Some(.Io(std.sys.io(.NotFound, missing)))
+            assert failure(["/"], missing, stop: .Some(stop.clone())) == .Some(.Argument(.EmptyPart { index: 0, at: 0 }))
+        }
+        // The names would match or fail, but `stop` is checked first.
+        for name in ["marker", "loop", "missing"] {
+            assert failure([name.clone()], root, stop: .Some(missing.clone())) == .Some(.Argument(.StopOutside))
+            assert failure([name.clone()], root, stop: .Some(link.clone())) == .Some(.Io(std.sys.io_of(std.os.ELOOP, link)))
+        }
+        assert failure([], missing) == .Some(.Io(std.sys.io(.NotFound, missing)))
+        assert find(["marker", "loop"], root)? == .Some("$root/marker")
+        assert failure(["loop", "marker"], root) == .Some(.Io(std.sys.io_of(std.os.ELOOP, link)))
+    }
+}
+
+test "the first name does not decide what start is" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("bfind_up")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        for rel in ["x", "y", "a/y", "a/file"] { file(tmp, rel)? }
+        let root = tmp.path()
+        // Its target uses a file as a directory.
+        std.sys.Fs.symlink("file/below", "$root/a/x")?
+        std.sys.Fs.symlink("file", "$root/a/z")?
+        let stop: Option<str> = .Some(root.clone())
+        assert find_all(["x", "y"], "$root/a", stop: stop.clone())? == ["$root/a/y", "$root/x", "$root/y"]
+        assert find_all(["z", "y"], "$root/a", kind: .File, stop: stop.clone())? == ["$root/a/z", "$root/a/y", "$root/y"]
+        assert find_all(["z", "a"], "$root/a", kind: .Dir, stop: stop.clone())? == ["$root/a"]
+        for start in ["$root/a/y", "$root/a/z"] {
+            assert find_all(["y", "x"], start, stop: stop.clone())? == ["$root/a/y", "$root/y", "$root/x"]
+            assert find_all(["y/below", "a/y"], start, stop: stop.clone())? == ["$root/a/y"]
+        }
+    }
+}
+
+/// A filesystem that can only look at an entry without following links.
+priv layer NoFollow: std.sys.Fs needs { std.sys.Fs } {
+    fn stat_follow_os(path: std.path.OsPath) -> std.sys.Stat fails { std.sys.IoError } {
+        fail std.sys.io(.Denied, path.to_str_lossy())
+    }
+    ..
+}
+
+/// A filesystem that can only follow links.
+priv layer OnlyFollow: std.sys.Fs needs { std.sys.Fs } {
+    fn stat_os(path: std.path.OsPath) -> std.sys.Stat fails { std.sys.IoError } {
+        fail std.sys.io(.Denied, path.to_str_lossy())
+    }
+    ..
+}
+
+test "in start, the first name is looked up once" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("bfind_up")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        file(tmp, "marker")?
+        let root = tmp.path()
+        std.sys.Fs.symlink("marker", "$root/link")?
+        let stop: Option<str> = .Some(root.clone())
+        provide { NoFollow } {
+            assert find_all(["marker"], root, stop: stop.clone())? == ["$root/marker"]
+            assert find_all(["missing"], root, stop: stop.clone())? == []
+            let others: Vec<Vec<str>> = [["link"], ["missing", "marker"], ["marker", "marker"]]
+            for names in others {
+                assert failure(names, root, stop: stop.clone(), kind: .Dir) is .Some(.Io(e)) && e.kind == .Denied
+            }
+        }
+        // An error for the first name below a file says nothing about its directory.
+        provide { OnlyFollow } {
+            assert find(["marker"], "$root/marker")? == .Some("$root/marker")
+            assert failure(["marker"], root) == .Some(.Io(std.sys.io(.Denied, "$root/marker")))
+        }
+    }
+}
