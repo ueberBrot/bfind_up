@@ -275,3 +275,37 @@ test "an error above a match fails find_all but not find" {
         assert e.path == link
     }
 }
+
+test "start, stop and names are not matched to another spelling" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("bfind_up")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        // On some filesystems, both spellings are the same directory.
+        for (start, stop) in [("a", "A"), ("\u{fc}", "u\u{308}")] {
+            dir(tmp, start)?
+            let .Some(e) = failure(["marker"], tmp.join(start)?, stop: .Some(tmp.join(stop)?)) else { assert false; return }
+            assert e.kind == .Invalid
+            assert e.path == tmp.join(stop)?
+        }
+        file(tmp, "a/marker")?
+        let spellings: u64 = if std.sys.Fs.exists(tmp.join("a/MARKER")?)? { 2 } else { 1 }
+        assert find_all(["marker", "MARKER"], tmp.join("a")?, stop: .Some(tmp.path().clone()))?.len() == spellings
+    }
+}
+
+test "a start or stop with a symlink that is not UTF-8 is invalid" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("bfind_up")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let ln = std.sys.shell_command(r"ln -s $(printf '\377') link")
+        std.sys.in_dir(mut ln, tmp.path())
+        let _ = std.sys.Process.run(ln)?
+        let link = tmp.join("link")?
+        for (start, stop) in [(link.clone(), "/"), (tmp.path().clone(), link.clone())] {
+            let .Some(e) = failure(["marker"], start, stop: .Some(stop.clone())) else { assert false; return }
+            assert e.kind == .Invalid
+            assert e.path == link
+        }
+        assert find(["link"], tmp.path())? == .None
+    }
+}
