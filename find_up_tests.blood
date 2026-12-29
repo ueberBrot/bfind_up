@@ -1,0 +1,216 @@
+namespace find_up
+
+priv fn dir(tmp: std.r#test.TempDir, rel: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(tmp.join(rel)?)?
+}
+
+priv fn file(tmp: std.r#test.TempDir, rel: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = tmp.join(rel)?
+    std.sys.Fs.make_dir_all(std.path.parent(path) ?? "/")?
+    std.sys.write_text(path, "")?
+}
+
+/// The error of a search that must fail.
+priv fn failure(names: [str], start: str, options: Options = .{}) -> Option<std.sys.IoError> needs { std.sys.Fs } {
+    (try find(names, start, options)).err()
+}
+
+test "the nearest directory wins" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("find-up")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        dir(tmp, "a/b/c")?
+        file(tmp, "marker")?
+        file(tmp, "a/marker")?
+        assert find(["marker"], tmp.join("a/b/c")?)? == .Some(tmp.join("a/marker")?)
+        assert find(["marker"], tmp.join("a")?)? == .Some(tmp.join("a/marker")?)
+        assert find(["marker"], tmp.path())? == .Some(tmp.join("marker")?)
+    }
+}
+
+test "a nearer directory beats an earlier name" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("find-up")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        file(tmp, "first")?
+        file(tmp, "a/second")?
+        file(tmp, "a/third")?
+        assert find(["first", "second", "third"], tmp.join("a")?)? == .Some(tmp.join("a/second")?)
+        assert find(["third", "second", "first"], tmp.join("a")?)? == .Some(tmp.join("a/third")?)
+    }
+}
+
+test "entries of another kind are passed over" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("find-up")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        file(tmp, "x")?
+        dir(tmp, "a/x")?
+        file(tmp, "a/b/x")?
+        let start = tmp.join("a/b")?
+        assert find(["x"], start, kind: .Dir)? == .Some(tmp.join("a/x")?)
+        assert find(["x"], tmp.join("a")?, kind: .File)? == .Some(tmp.join("x")?)
+        assert find(["x"], start)? == .Some(tmp.join("a/b/x")?)
+        assert find(["x"], tmp.join("a")?)? == .Some(tmp.join("a/x")?)
+        // `/dev/null` is a device.
+        assert find(["null"], "/dev", stop: .Some("/dev"))? == .None
+    }
+}
+
+test "the stop directory is the last one searched" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("find-up")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        dir(tmp, "a/b")?
+        file(tmp, "above")?
+        file(tmp, "a/inside")?
+        let start = tmp.join("a/b")?
+        let stop = tmp.join("a")?
+        assert find(["inside"], start, stop: .Some(stop.clone()))? == .Some(tmp.join("a/inside")?)
+        assert find(["above"], start, stop: .Some(stop.clone()))? == .None
+        assert find(["above"], start)? == .Some(tmp.join("above")?)
+        assert find(["inside"], stop, stop: .Some(stop.clone()))? == .Some(tmp.join("a/inside")?)
+        assert find(["inside"], start, stop: .Some(start.clone()))? == .None
+    }
+}
+
+test "a stop directory outside the parents of start is invalid" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("find-up")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        file(tmp, "marker")?
+        dir(tmp, "ab/c")?
+        dir(tmp, "a")?
+        for stop in ["a", "ab/c", "missing"] {
+            let .Some(e) = failure(["marker"], tmp.join("ab")?, stop: .Some(tmp.join(stop)?)) else { assert false; return }
+            assert e.kind == .Invalid
+            assert e.path == tmp.join(stop)?
+        }
+    }
+}
+
+test "no match up to the filesystem root is not a failure" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("find-up")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        assert find(["no-such-name.find-up"], tmp.path())? == .None
+        assert find([], tmp.path())? == .None
+    }
+}
+
+test "the filesystem root is searched" {
+    provide { std.sys.Host } {
+        assert find(["dev"], "/", kind: .Dir)? == .Some("/dev")
+        assert find(["dev"], "/dev", kind: .Dir, stop: .Some("/"))? == .Some("/dev")
+        assert find(["no-such-name.find-up"], "/")? == .None
+    }
+}
+
+test "a relative start gives an absolute result" {
+    provide { std.sys.Host } {
+        let manifest = std.sys.Fs.resolve("package.blood")?
+        assert std.path.is_abs(manifest)
+        for start in [".", "examples", "./examples/../examples/"] {
+            assert find(["package.blood"], start, stop: .Some("."))? == .Some(manifest.clone())
+        }
+    }
+}
+
+test "a start that does not exist fails" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("find-up")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        file(tmp, "marker")?
+        for start in [tmp.join("missing")?, tmp.join("missing/below")?, ""] {
+            let .Some(e) = failure(["marker"], start) else { assert false; return }
+            assert e.kind == .NotFound
+        }
+    }
+}
+
+test "a search from a file begins in its directory" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("find-up")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        file(tmp, "a/marker")?
+        file(tmp, "a/start.txt")?
+        let start = tmp.join("a/start.txt")?
+        assert find(["marker"], start, stop: .Some(tmp.join("a")?))? == .Some(tmp.join("a/marker")?)
+    }
+}
+
+test "a search from a symlink uses the parents of its target" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("find-up")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        dir(tmp, "real/sub")?
+        file(tmp, "real/marker")?
+        file(tmp, "links/marker")?
+        std.sys.Fs.symlink(tmp.join("real/sub")?, tmp.join("links/sub")?)?
+        std.sys.Fs.symlink(tmp.join("real")?, tmp.join("links/stop")?)?
+        let start = tmp.join("links/sub")?
+        assert find(["marker"], start)? == .Some(tmp.join("real/marker")?)
+        assert find(["marker"], start, stop: .Some(tmp.join("links/stop")?))? == .Some(tmp.join("real/marker")?)
+    }
+}
+
+test "a symlink matches as its target and keeps its own path" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("find-up")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        file(tmp, "target")?
+        file(tmp, "marker")?
+        dir(tmp, "a/b")?
+        std.sys.Fs.symlink(tmp.join("target")?, tmp.join("a/marker")?)?
+        std.sys.Fs.symlink(tmp.join("missing")?, tmp.join("a/b/marker")?)?
+        assert find(["marker"], tmp.join("a/b")?, kind: .File)? == .Some(tmp.join("a/marker")?)
+        assert find(["marker"], tmp.join("a")?, kind: .Dir, stop: .Some(tmp.path()))? == .None
+    }
+}
+
+test "a symlink loop fails" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("find-up")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        file(tmp, "marker")?
+        dir(tmp, "a")?
+        let link = tmp.join("a/marker")?
+        std.sys.Fs.symlink(link, link)?
+        let .Some(e) = failure(["marker"], tmp.join("a")?) else { assert false; return }
+        assert e.path == link
+    }
+}
+
+// Root can open any directory, so this test fails for root.
+test "a directory without permission fails" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("find-up")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        file(tmp, "marker")?
+        std.sys.Fs.create_dir_mode(tmp.join("locked")?, 0)?
+        let .Some(e) = failure(["marker"], tmp.join("locked")?) else { assert false; return }
+        assert e.kind == .Denied
+        assert e.path == tmp.join("locked/marker")?
+    }
+}
+
+test "a name can have several parts" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("find-up")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        file(tmp, ".config/app.toml")?
+        // Here `.config` is a file, so `.config/app.toml` can't exist.
+        file(tmp, "a/.config")?
+        assert find([".config/app.toml"], tmp.join("a")?)? == .Some(tmp.join(".config/app.toml")?)
+    }
+}
+
+test "a name that leaves its directory is invalid" {
+    provide { std.sys.Host } {
+        for name in ["", ".", "..", "/etc", "../x", "a/../x", "a//b", "a/"] {
+            let .Some(e) = failure(["package.blood", name.clone()], ".") else { assert false; return }
+            assert e.kind == .Invalid
+            assert e.path == name
+        }
+    }
+}

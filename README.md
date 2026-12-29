@@ -1,0 +1,50 @@
+# find_up
+
+A Blood library that finds the nearest file or directory with a given name. It searches a directory first and then each parent, for example to find the `package.blood` or `.git` that a path belongs to.
+
+## Install
+
+```sh
+blood pkg add github:ueberBrot/blood-find-up@v0.1.0 --name find_up --caps Fs
+```
+
+The library needs only the `Fs` capability and has no dependencies. It is tested with Blood 0.0.26 on macOS and Linux. Windows is untested.
+
+## Example
+
+This is [`examples/basic_tests.blood`](examples/basic_tests.blood). It searches from the folder `examples` and finds the manifest in the folder above.
+
+```blood
+namespace examples.basic
+
+test "find the package manifest above this folder" {
+    provide { std.sys.Host } {
+        match find_up.find(["package.blood"], "examples", kind: .File)? {
+            .Some(path) => assert path.ends_with("/package.blood"),
+            .None => assert false,
+        }
+    }
+}
+```
+
+## Behavior
+
+```blood
+pub fn find(names: [str], start: str, options: Options = .{}) -> Option<str>
+    needs { std.sys.Fs }
+    fails { std.sys.IoError }
+```
+
+- The nearest directory wins. If one directory has several matches, the name that comes first in `names` wins.
+- `kind` is `.File`, `.Dir` or `.Either`. The default is `.Either`.
+- `stop` is the last directory to search, and it is searched too. It must be the first searched directory or one of its parents. Otherwise the call fails with `Invalid`. Without `stop`, the search ends at the filesystem root.
+- `.None` means that nothing matched. A filesystem error, such as a directory without permission, fails with `IoError` and ends the search.
+- `start` can be relative to the working directory. If it is a file, the search begins in the directory that contains it. If it does not exist, the call fails with `NotFound`.
+- The result is an absolute path. Symlinks in `start` and `stop` are resolved first, so the search follows the real parents.
+- A symlink can match. It counts as the file or directory that it points to, and the result is the path of the link. A dangling link does not match, and a symlink loop is an error.
+- A name can have several parts, such as `.config/app.toml`. A name that is empty, is absolute, or has a `.` or `..` part fails with `Invalid`.
+- `stop` is compared as text. On a filesystem that ignores case, write `start` and `stop` with the same case.
+
+## License
+
+[ISC](LICENSE)
