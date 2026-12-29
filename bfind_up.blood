@@ -1,5 +1,5 @@
 /// Finds files and directories with a given name, in a directory and in its parents.
-namespace find_up
+namespace bfind_up
 
 /// What an entry must be to match. Symlinks count as what they point to.
 @derive(Copy, Eq, Show)

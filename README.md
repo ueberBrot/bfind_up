@@ -1,11 +1,11 @@
-# find_up
+# bfind_up
 
 A Blood library that finds files and directories with a given name. It searches a directory first and then each parent, for example to find the `package.blood` or `.git` that a path belongs to.
 
 ## Install
 
 ```sh
-blood pkg add github:ueberBrot/blood-find-up@v0.1.0 --name find_up --caps Fs
+blood pkg add github:ueberBrot/bfind_up@v0.1.0 --caps Fs
 ```
 
 The library needs only the `Fs` capability and has no dependencies. It is tested with Blood 0.0.26 on macOS and Linux. Windows is untested.
@@ -19,7 +19,7 @@ namespace examples.basic
 
 test "find the package manifest above this folder" {
     provide { std.sys.Host } {
-        match find_up.find(["package.blood"], "examples", kind: .File)? {
+        match bfind_up.find(["package.blood"], "examples", kind: .File)? {
             .Some(path) => assert path.ends_with("/package.blood"),
             .None => assert false,
         }

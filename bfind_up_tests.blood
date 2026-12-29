@@ -1,4 +1,4 @@
-namespace find_up
+namespace bfind_up
 
 priv fn dir(tmp: std.r#test.TempDir, rel: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     std.sys.Fs.make_dir_all(tmp.join(rel)?)?
@@ -17,7 +17,7 @@ priv fn failure(names: [str], start: str, options: Options = .{}) -> Option<std.
 
 test "the nearest directory wins" {
     provide { std.sys.Host } {
-        let tmp = std.r#test.TempDir.with_prefix("find-up")?
+        let tmp = std.r#test.TempDir.with_prefix("bfind_up")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         dir(tmp, "a/b/c")?
         file(tmp, "marker")?
@@ -30,7 +30,7 @@ test "the nearest directory wins" {
 
 test "a nearer directory beats an earlier name" {
     provide { std.sys.Host } {
-        let tmp = std.r#test.TempDir.with_prefix("find-up")?
+        let tmp = std.r#test.TempDir.with_prefix("bfind_up")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         file(tmp, "first")?
         file(tmp, "a/second")?
@@ -42,7 +42,7 @@ test "a nearer directory beats an earlier name" {
 
 test "entries of another kind are passed over" {
     provide { std.sys.Host } {
-        let tmp = std.r#test.TempDir.with_prefix("find-up")?
+        let tmp = std.r#test.TempDir.with_prefix("bfind_up")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         file(tmp, "x")?
         dir(tmp, "a/x")?
@@ -59,7 +59,7 @@ test "entries of another kind are passed over" {
 
 test "the stop directory is the last one searched" {
     provide { std.sys.Host } {
-        let tmp = std.r#test.TempDir.with_prefix("find-up")?
+        let tmp = std.r#test.TempDir.with_prefix("bfind_up")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         dir(tmp, "a/b")?
         file(tmp, "above")?
@@ -76,7 +76,7 @@ test "the stop directory is the last one searched" {
 
 test "a stop directory outside the parents of start is invalid" {
     provide { std.sys.Host } {
-        let tmp = std.r#test.TempDir.with_prefix("find-up")?
+        let tmp = std.r#test.TempDir.with_prefix("bfind_up")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         file(tmp, "marker")?
         dir(tmp, "ab/c")?
@@ -91,9 +91,9 @@ test "a stop directory outside the parents of start is invalid" {
 
 test "no match up to the filesystem root is not a failure" {
     provide { std.sys.Host } {
-        let tmp = std.r#test.TempDir.with_prefix("find-up")?
+        let tmp = std.r#test.TempDir.with_prefix("bfind_up")?
         defer std.r#test.TempDir.close_quiet(move tmp)
-        assert find(["no-such-name.find-up"], tmp.path())? == .None
+        assert find(["no-such-name.bfind_up"], tmp.path())? == .None
         assert find([], tmp.path())? == .None
     }
 }
@@ -102,7 +102,7 @@ test "the filesystem root is searched" {
     provide { std.sys.Host } {
         assert find(["dev"], "/", kind: .Dir)? == .Some("/dev")
         assert find(["dev"], "/dev", kind: .Dir, stop: .Some("/"))? == .Some("/dev")
-        assert find(["no-such-name.find-up"], "/")? == .None
+        assert find(["no-such-name.bfind_up"], "/")? == .None
     }
 }
 
@@ -118,7 +118,7 @@ test "a relative start gives an absolute result" {
 
 test "a start that does not exist fails" {
     provide { std.sys.Host } {
-        let tmp = std.r#test.TempDir.with_prefix("find-up")?
+        let tmp = std.r#test.TempDir.with_prefix("bfind_up")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         file(tmp, "marker")?
         for start in [tmp.join("missing")?, tmp.join("missing/below")?, ""] {
@@ -130,7 +130,7 @@ test "a start that does not exist fails" {
 
 test "a search from a file begins in its directory" {
     provide { std.sys.Host } {
-        let tmp = std.r#test.TempDir.with_prefix("find-up")?
+        let tmp = std.r#test.TempDir.with_prefix("bfind_up")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         file(tmp, "a/marker")?
         file(tmp, "a/start.txt")?
@@ -141,7 +141,7 @@ test "a search from a file begins in its directory" {
 
 test "a search from a symlink uses the parents of its target" {
     provide { std.sys.Host } {
-        let tmp = std.r#test.TempDir.with_prefix("find-up")?
+        let tmp = std.r#test.TempDir.with_prefix("bfind_up")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         dir(tmp, "real/sub")?
         file(tmp, "real/marker")?
@@ -156,7 +156,7 @@ test "a search from a symlink uses the parents of its target" {
 
 test "a symlink matches as its target and keeps its own path" {
     provide { std.sys.Host } {
-        let tmp = std.r#test.TempDir.with_prefix("find-up")?
+        let tmp = std.r#test.TempDir.with_prefix("bfind_up")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         file(tmp, "target")?
         file(tmp, "marker")?
@@ -170,7 +170,7 @@ test "a symlink matches as its target and keeps its own path" {
 
 test "a symlink loop fails" {
     provide { std.sys.Host } {
-        let tmp = std.r#test.TempDir.with_prefix("find-up")?
+        let tmp = std.r#test.TempDir.with_prefix("bfind_up")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         file(tmp, "marker")?
         dir(tmp, "a")?
@@ -184,7 +184,7 @@ test "a symlink loop fails" {
 // Root can open any directory, so this test fails for root.
 test "a directory without permission fails" {
     provide { std.sys.Host } {
-        let tmp = std.r#test.TempDir.with_prefix("find-up")?
+        let tmp = std.r#test.TempDir.with_prefix("bfind_up")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         file(tmp, "marker")?
         std.sys.Fs.create_dir_mode(tmp.join("locked")?, 0)?
@@ -196,7 +196,7 @@ test "a directory without permission fails" {
 
 test "a name can have several parts" {
     provide { std.sys.Host } {
-        let tmp = std.r#test.TempDir.with_prefix("find-up")?
+        let tmp = std.r#test.TempDir.with_prefix("bfind_up")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         file(tmp, ".config/app.toml")?
         // Here `.config` is a file, so `.config/app.toml` can't exist.
@@ -217,7 +217,7 @@ test "a name that leaves its directory is invalid" {
 
 test "find_all returns every match, nearest first" {
     provide { std.sys.Host } {
-        let tmp = std.r#test.TempDir.with_prefix("find-up")?
+        let tmp = std.r#test.TempDir.with_prefix("bfind_up")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         file(tmp, "x")?
         dir(tmp, "a/x")?
@@ -235,7 +235,7 @@ test "find_all returns every match, nearest first" {
 
 test "find_all fails like find" {
     provide { std.sys.Host } {
-        let tmp = std.r#test.TempDir.with_prefix("find-up")?
+        let tmp = std.r#test.TempDir.with_prefix("bfind_up")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let .Some(missing) = (try find_all(["x"], tmp.join("missing")?)).err() else { assert false; return }
         assert missing.kind == .NotFound
