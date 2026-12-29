@@ -31,34 +31,18 @@ priv struct Tree {
 @derive(Show)
 priv struct Query {
     names: Vec<str>,
-    /// The first of `names` that breaks the rules.
-    bad_name: Option<str>,
+    /// The mistake in the first of `names` that has one.
+    mistake: Option<Error>,
     start: str,
     stop: Option<str>,
     kind: Kind,
 }
 
-@derive(Show)
-priv enum Fault {
-    Name(str)
-    Stop(str)
-    Io(std.sys.IoError)
-}
-
-/// All matches up to `fault`, which ends the search.
+/// All matches up to `failure`, which ends the search.
 @derive(Show)
 priv struct Expected {
     matches: Vec<str>,
-    fault: Option<Fault>,
-}
-
-/// Whether `e` is how the library reports `fault`.
-priv fn is_fault(e: std.sys.IoError, fault: Option<Fault>) -> bool {
-    match fault {
-        .Some(.Name(path)) | .Some(.Stop(path)) => e == std.sys.io(.Invalid, path),
-        .Some(.Io(want)) => e == want,
-        .None => false,
-    }
+    failure: Option<Failure>,
 }
 
 priv fn parent_of(path: str) -> str {
@@ -127,14 +111,14 @@ priv fn first_dir(tree: Tree, start: str) -> str fails { std.sys.IoError } {
 /// The answer that `find_all` must give. `seen` counts the cases that come up.
 priv fn expect(tree: Tree, q: Query, mut seen: verify.ReachTracker) -> Expected {
     let matches: Vec<str> = []
-    if q.bad_name is .Some(name) {
+    if q.mistake is .Some(e) {
         seen.reachable("bad name")
-        return Expected { matches, fault: .Some(.Name(name.clone())) }
+        return Expected { matches, failure: .Some(.Argument(e)) }
     }
     let dir = first_dir(tree, q.start) catch {
         e => {
             seen.reachable("start fails: ${e.kind}")
-            return Expected { matches, fault: .Some(.Io(e)) }
+            return Expected { matches, failure: .Some(.Io(e)) }
         }
     }
     seen.reachable("start is a ${describe(tree, q.start)}")
@@ -144,12 +128,12 @@ priv fn expect(tree: Tree, q: Query, mut seen: verify.ReachTracker) -> Expected 
         let last = follow(tree, stop) catch {
             e => {
                 seen.reachable("stop fails: ${e.kind}")
-                return Expected { matches, fault: .Some(.Io(e)) }
+                return Expected { matches, failure: .Some(.Io(e)) }
             }
         }
         let .Some(i) = dirs.find_index({ d => d == last }) else {
             seen.reachable("stop is no parent")
-            return Expected { matches, fault: .Some(.Stop(stop.clone())) }
+            return Expected { matches, failure: .Some(.Argument(.StopOutside)) }
         }
         seen.reachable(if i == 0 { "stop is the first directory" } else { "stop is a parent" })
         if entry_at(tree, stop) is .Some(.Link(_)) { seen.reachable("stop is a link") }
@@ -168,7 +152,7 @@ priv fn expect(tree: Tree, q: Query, mut seen: verify.ReachTracker) -> Expected 
                 e => {
                     seen.reachable("candidate fails: ${e.kind}")
                     if !matches.is_empty() { seen.reachable("error above a match") }
-                    return Expected { matches, fault: .Some(.Io(e)) }
+                    return Expected { matches, failure: .Some(.Io(e)) }
                 }
             }
             let is_match = match entry_at(tree, at) {
@@ -186,7 +170,7 @@ priv fn expect(tree: Tree, q: Query, mut seen: verify.ReachTracker) -> Expected 
             matches.push(path)
         }
     }
-    Expected { matches, fault: .None }
+    Expected { matches, failure: .None }
 }
 
 /// What `path` is, for `seen`.
@@ -252,11 +236,24 @@ priv fn draw_tree(mut t: std.Tape, system: Tree) -> Tree {
     tree
 }
 
-/// Puts one of `bad` at an end or between two of `parts`, or replaces all of them.
-priv fn spoil(mut t: std.Tape, mut parts: Vec<str>, bad: [str]) {
+/// Puts one of `bad` at an end or between two of `parts`, or replaces all of them. Returns the
+/// mistake that this makes in the name at `index`.
+priv fn spoil(mut t: std.Tape, mut parts: Vec<str>, bad: [str], index: u64) -> Error {
     let i = t.pick(parts.len() + 2)
     if i > parts.len() { parts.clear() }
-    let _ = try parts.insert(std.num.min(i, parts.len()), bad[t.pick(bad.len())].clone())
+    i = std.num.min(i, parts.len())
+    let at: u64 = 0
+    for part in parts.view_of()[..i] { at += part.len() + 1 }
+    let part = bad[t.pick(bad.len())].clone()
+    let _ = try parts.insert(i, part.clone())
+    match part {
+        "" => .EmptyPart { index, at },
+        "." | ".." => .DotPart { index, at },
+        _ => {
+            let i = part.find("\0") ?? part.find("\\") ?? part.find(":") ?? part.len()
+            .BadByte { index, at: at + i, byte: part.byte(i) }
+        }
+    }
 }
 
 /// A valid name. Half of them are the end of a path in the tree.
@@ -282,14 +279,14 @@ priv fn draw_spelling(mut t: std.Tape, tree: Tree, path: str) -> str {
 
 priv fn draw_query(mut t: std.Tape, tree: Tree) -> Query {
     let names: Vec<str> = []
-    let bad_name: Option<str> = .None
-    for _ in 0..t.pick(5) {
+    let mistake: Option<Error> = .None
+    for i in 0..t.pick(5) {
         let parts = draw_name(mut t, tree)
-        let is_bad = t.pick(32) == 1
-        if is_bad { spoil(mut t, mut parts, ["", ".", "..", "x\0"]) }
-        let name = std.text.join(parts, "/")
-        if is_bad && bad_name is .None { bad_name = .Some(name.clone()) }
-        names.push(name)
+        if t.pick(32) == 1 {
+            let e = spoil(mut t, mut parts, ["", ".", "..", "x\0"], i)
+            if mistake is .None { mistake = .Some(e) }
+        }
+        names.push(std.text.join(parts, "/"))
     }
     let path = draw_path(mut t, tree)
     let start = draw_spelling(mut t, tree, path)
@@ -304,7 +301,7 @@ priv fn draw_query(mut t: std.Tape, tree: Tree) -> Query {
         1 => .File,
         _ => .Dir,
     }
-    Query { names, bad_name, start, stop, kind }
+    Query { names, mistake, start, stop, kind }
 }
 
 priv fn plant(nodes: [Node]) needs { std.sys.Fs } fails { std.sys.IoError } {
@@ -326,16 +323,16 @@ priv fn clear(nodes: [Node]) needs { std.sys.Fs } fails { std.sys.IoError } {
 /// Whether `find_all` returns all of `want`, and `find` the first match, also if an error comes
 /// after it.
 priv fn agrees(q: Query, want: Expected) -> bool needs { std.sys.Fs } {
-    let all_agrees = match try find_all(q.names, q.start, kind: q.kind, stop: q.stop.clone()) {
-        .Ok(paths) => want.fault is .None && paths == want.matches,
-        .Err(e) => is_fault(e, want.fault),
+    let all: Result<Vec<str>, Failure> = match want.failure {
+        .Some(e) => .Err(e.clone()),
+        .None => .Ok(want.matches.clone()),
     }
-    let first_agrees = match try find(q.names, q.start, kind: q.kind, stop: q.stop.clone()) {
-        .Ok(.Some(path)) => want.matches.get_cloned(0) == .Some(path),
-        .Ok(.None) => want.matches.is_empty() && want.fault is .None,
-        .Err(e) => want.matches.is_empty() && is_fault(e, want.fault),
+    let first: Result<Option<str>, Failure> = match want.failure {
+        .Some(e) if want.matches.is_empty() => .Err(e.clone()),
+        _ => .Ok(want.matches.get_cloned(0)),
     }
-    all_agrees && first_agrees
+    try_find_all(q.names, q.start, kind: q.kind, stop: q.stop.clone()) == all
+        && try_find(q.names, q.start, kind: q.kind, stop: q.stop.clone()) == first
 }
 
 /// Creates one random tree and searches it a few times.
@@ -444,39 +441,33 @@ test "a name is valid if all its parts are" {
     verify.property(seed: 1, trials: 5000) { mut t =>
         let parts: Vec<str> = []
         for _ in 0..=t.pick(3) { parts.push(["a", "...", ".a", "a.", " ", "ü"][t.pick(6)].clone()) }
-        let valid = true
-        let valid_on_windows = true
+        let index = t.pick(3)
+        let mistake: Option<Error> = .None
+        let mistake_on_windows: Option<Error> = .None
         match t.pick(3) {
             0 => (),
             1 => {
-                spoil(mut t, mut parts, ["", ".", "..", "\0", "a\0"])
-                valid = false
-                valid_on_windows = false
+                mistake = .Some(spoil(mut t, mut parts, ["", ".", "..", "\0", "a\0"], index))
+                mistake_on_windows = mistake
             }
-            _ => {
-                spoil(mut t, mut parts, ["\\", "a\\", "..\\a", "C:", "a:b", ":"])
-                valid_on_windows = false
-            }
+            _ => mistake_on_windows = .Some(spoil(mut t, mut parts, ["\\", "a\\", "..\\a", "C:", "a:b", ":"], index)),
         }
         let name = std.text.join(parts, "/")
         t.show("name", name)
-        checks(.Posix, name, valid) && checks(.Windows, name, valid_on_windows)
+        checks(.Posix, name, index, mistake) && checks(.Windows, name, index, mistake_on_windows)
     }
 }
 
-/// Whether `check_name` accepts only a `valid` name, and such a name stays in its directory.
-priv fn checks(flavor: std.path.PathFlavor, name: str, valid: bool) -> bool {
+/// Whether `check_name` finds the `mistake`, and a name without one stays in its directory.
+priv fn checks(flavor: std.path.PathFlavor, name: str, index: u64, mistake: Option<Error>) -> bool {
     let dirs: Vec<str> = match flavor {
         .Posix => ["/", "/w"],
         .Windows => ["C:\\", "C:\\w", "\\\\host\\share\\w", "\\\\?\\C:\\w"],
     }
-    match try check_name(flavor, name) {
-        .Err(e) => !valid && is_fault(e, .Some(.Name(name.clone()))),
-        .Ok(_) => valid && dirs.all { dir =>
-            let path = std.path.normalize_in(flavor, std.path.join_in(flavor, dir, name))
-            std.path.is_under_in(flavor, path, dir)
-        },
-    }
+    (try check_name(flavor, name, index)).err() == mistake && (mistake is .Some(_) || dirs.all { dir =>
+        let path = std.path.normalize_in(flavor, std.path.join_in(flavor, dir, name))
+        std.path.is_under_in(flavor, path, dir)
+    })
 }
 
 // The loop in `search` uses these functions of `std`, but it can only run with the paths of the host.

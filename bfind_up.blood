@@ -16,6 +16,32 @@ pub struct Options {
     pub stop: Option<str> = .None,
 }
 
+/// A mistake in an argument. `index` is the position in `names`, and `at` the byte in that name.
+@derive(Copy, Eq)
+pub enum Error {
+    /// A part of a name is empty: the name is empty, starts or ends with `/`, or contains `//`.
+    EmptyPart { index: u64, at: u64 },
+    /// A part of a name is `.` or `..`.
+    DotPart { index: u64, at: u64 },
+    /// A name contains a NUL byte, or on Windows a `\` or `:`.
+    BadByte { index: u64, at: u64, byte: u8 },
+    /// `stop` is neither the first searched directory nor one of its parents.
+    StopOutside,
+}
+
+impl Show for Error {
+    fn show(x: Self, mut s: str) {
+        s.push(match x {
+            .EmptyPart { index, at } => "names[$index] has an empty part at byte $at; a name can't be empty, start or end with `/`, or contain `//`",
+            .DotPart { index, at } => "names[$index] has a `.` or `..` part at byte $at; a name must be a path below the searched directory",
+            .BadByte { index, at, byte: 0 } => "names[$index] contains a NUL byte at byte $at",
+            .BadByte { index, at, byte: '\\' } => "names[$index] contains `\\` at byte $at; separate the parts with `/`",
+            .BadByte { index, at, .. } => "names[$index] contains `:` at byte $at; a name can't select a drive or a stream",
+            .StopOutside => "stop is neither the first searched directory nor one of its parents; check that start and stop are spelled the same way",
+        })
+    }
+}
+
 /// Returns the path of the nearest match for one of `names`, or `.None` if there is no match.
 ///
 /// Searches the directory `start` first, then each parent. If `start` is a file, the search begins
@@ -32,15 +58,15 @@ pub struct Options {
 /// A name can have several parts, such as `.config/app.toml`. It can't be empty or absolute, and it
 /// can't contain `.` or `..` parts or a NUL byte. On Windows, it can't contain `\` or `:` either.
 ///
-/// Fails with `IoError`:
+/// Fails with `Error` for a name or a `stop` that breaks the rules above. A bad name fails before
+/// the search. Fails with `IoError` for a problem in the filesystem:
 /// - `NotFound` if `start` does not exist, or `NotDir` if its path uses a file as a directory.
-/// - `Invalid` for a name or a `stop` that breaks the rules above, and if a path that is not UTF-8
-///   comes up while `start` or `stop` is resolved.
+/// - `Invalid` if a path that is not UTF-8 comes up while `start` or `stop` is resolved.
 /// - The error of the filesystem, such as `Denied`, if `start`, `stop` or a candidate can't be
 ///   examined. The search ends there, because a match further up may not be the nearest one.
 pub fn find(names: [str], start: str, options: Options = .{}) -> Option<str>
     needs { std.sys.Fs }
-    fails { std.sys.IoError }
+    fails { Error, std.sys.IoError }
 {
     search(names, start, options, true)?.get_cloned(0)
 }
@@ -53,18 +79,18 @@ pub fn find(names: [str], start: str, options: Options = .{}) -> Option<str>
 /// returns its matches twice.
 pub fn find_all(names: [str], start: str, options: Options = .{}) -> Vec<str>
     needs { std.sys.Fs }
-    fails { std.sys.IoError }
+    fails { Error, std.sys.IoError }
 {
     search(names, start, options, false)?
 }
 
 priv fn search(names: [str], start: str, options: Options, first_only: bool) -> Vec<str>
     needs { std.sys.Fs }
-    fails { std.sys.IoError }
+    fails { Error, std.sys.IoError }
 {
     let flavor = std.path.host_flavor()
-    for name in names {
-        check_name(flavor, name)?
+    for i in 0..names.len() {
+        check_name(flavor, names[i], i)?
     }
     let dir = std.sys.Fs.resolve(start)?
     if std.sys.Fs.stat(dir)?.kind != .Dir {
@@ -74,7 +100,7 @@ priv fn search(names: [str], start: str, options: Options, first_only: bool) -> 
     if options.stop is .Some(stop) {
         let resolved = std.sys.Fs.resolve(stop)?
         if resolved != dir && !std.path.is_under_in(flavor, dir, resolved) {
-            fail std.sys.IoError { kind: .Invalid, path: stop.clone() }
+            fail .StopOutside
         }
         last = .Some(move resolved)
     }
@@ -94,15 +120,20 @@ priv fn search(names: [str], start: str, options: Options, first_only: bool) -> 
     found
 }
 
-priv fn check_name(flavor: std.path.PathFlavor, name: str) fails { std.sys.IoError } {
-    // On Windows, `\` also separates parts, and `:` can select another drive.
-    if name.contains("\0") || (flavor == .Windows && (name.contains("\\") || name.contains(":"))) {
-        fail std.sys.IoError { kind: .Invalid, path: name.clone() }
-    }
-    for part in name.split("/") {
-        if part.is_empty() || part == "." || part == ".." {
-            fail std.sys.IoError { kind: .Invalid, path: name.clone() }
+/// `index` is the position of `name` in `names`.
+priv fn check_name(flavor: std.path.PathFlavor, name: str, index: u64) fails { Error } {
+    let at: u64 = 0
+    for part in name.split_views("/") {
+        if part.is_empty() { fail .EmptyPart { index, at } }
+        if part == "." || part == ".." { fail .DotPart { index, at } }
+        for i in 0..part.len() {
+            let byte = part.byte(i)
+            // On Windows, `\` also separates parts, and `:` can select another drive.
+            if byte == 0 || (flavor == .Windows && (byte == '\\' || byte == ':')) {
+                fail .BadByte { index, at: at + i, byte }
+            }
         }
+        at += part.len() + 1
     }
 }
 

@@ -10,9 +10,30 @@ priv fn file(tmp: std.r#test.TempDir, rel: str) needs { std.sys.Fs } fails { std
     std.sys.write_text(path, "")?
 }
 
+/// The errors of a search as one type.
+@derive(Eq, Show)
+priv enum Failure {
+    Argument(Error)
+    Io(std.sys.IoError)
+}
+
+priv fn try_find(names: [str], start: str, options: Options = .{}) -> Result<Option<str>, Failure> needs { std.sys.Fs } {
+    try { .Ok(find(names, start, options)?) } catch {
+        std.sys.IoError { kind, path } => .Err(.Io(std.sys.io(kind, path))),
+        e => .Err(.Argument(e)),
+    }
+}
+
+priv fn try_find_all(names: [str], start: str, options: Options = .{}) -> Result<Vec<str>, Failure> needs { std.sys.Fs } {
+    try { .Ok(find_all(names, start, options)?) } catch {
+        std.sys.IoError { kind, path } => .Err(.Io(std.sys.io(kind, path))),
+        e => .Err(.Argument(e)),
+    }
+}
+
 /// The error of a search that must fail.
-priv fn failure(names: [str], start: str, options: Options = .{}) -> Option<std.sys.IoError> needs { std.sys.Fs } {
-    (try find(names, start, options)).err()
+priv fn failure(names: [str], start: str, options: Options = .{}) -> Option<Failure> needs { std.sys.Fs } {
+    try_find(names, start, options).err()
 }
 
 test "the nearest directory wins" {
@@ -82,9 +103,7 @@ test "a stop directory outside the parents of start is invalid" {
         dir(tmp, "ab/c")?
         dir(tmp, "a")?
         for stop in ["a", "ab/c", "missing"] {
-            let .Some(e) = failure(["marker"], tmp.join("ab")?, stop: .Some(tmp.join(stop)?)) else { assert false; return }
-            assert e.kind == .Invalid
-            assert e.path == tmp.join(stop)?
+            assert failure(["marker"], tmp.join("ab")?, stop: .Some(tmp.join(stop)?)) == .Some(.Argument(.StopOutside))
         }
     }
 }
@@ -122,11 +141,10 @@ test "a start that does not exist fails" {
         defer std.r#test.TempDir.close_quiet(move tmp)
         file(tmp, "marker")?
         for start in [tmp.join("missing")?, tmp.join("missing/below")?, ""] {
-            let .Some(e) = failure(["marker"], start) else { assert false; return }
-            assert e.kind == .NotFound
+            assert failure(["marker"], start) == .Some(.Io(std.sys.io(.NotFound, start)))
         }
-        let .Some(e) = failure(["marker"], tmp.join("marker/below")?) else { assert false; return }
-        assert e.kind == .NotDir
+        let below = tmp.join("marker/below")?
+        assert failure(["marker"], below) == .Some(.Io(std.sys.io(.NotDir, below)))
     }
 }
 
@@ -140,8 +158,7 @@ test "a search from a file begins in its directory" {
         assert find(["marker"], start, stop: .Some(tmp.join("a")?))? == .Some(tmp.join("a/marker")?)
         // Not a directory, so neither can be the first searched directory. `/dev/null` is a device.
         for path in [start.clone(), "/dev/null"] {
-            let .Some(e) = failure(["marker"], path, stop: .Some(path.clone())) else { assert false; return }
-            assert e.kind == .Invalid
+            assert failure(["marker"], path, stop: .Some(path.clone())) == .Some(.Argument(.StopOutside))
         }
     }
 }
@@ -183,8 +200,7 @@ test "a symlink loop fails" {
         dir(tmp, "a")?
         let link = tmp.join("a/marker")?
         std.sys.Fs.symlink(link, link)?
-        let .Some(e) = failure(["marker"], tmp.join("a")?) else { assert false; return }
-        assert e.path == link
+        assert failure(["marker"], tmp.join("a")?) == .Some(.Io(std.sys.io_of(std.os.ELOOP, link)))
     }
 }
 
@@ -195,9 +211,7 @@ test "a directory without permission fails" {
         defer std.r#test.TempDir.close_quiet(move tmp)
         file(tmp, "marker")?
         std.sys.Fs.create_dir_mode(tmp.join("locked")?, 0)?
-        let .Some(e) = failure(["marker"], tmp.join("locked")?) else { assert false; return }
-        assert e.kind == .Denied
-        assert e.path == tmp.join("locked/marker")?
+        assert failure(["marker"], tmp.join("locked")?) == .Some(.Io(std.sys.io(.Denied, tmp.join("locked/marker")?)))
     }
 }
 
@@ -214,20 +228,60 @@ test "a name can have several parts" {
 
 test "a name that leaves its directory is invalid" {
     provide { std.sys.Host } {
-        for name in ["", ".", "..", "/etc", "../x", "a/../x", "a//b", "a/", "a\0b"] {
-            let .Some(e) = failure(["package.blood", name.clone()], ".") else { assert false; return }
-            assert e.kind == .Invalid
-            assert e.path == name
+        let cases: Vec<(str, Error)> = [
+            ("", .EmptyPart { index: 1, at: 0 }),
+            ("/etc", .EmptyPart { index: 1, at: 0 }),
+            ("ü//b", .EmptyPart { index: 1, at: 3 }),
+            ("a/", .EmptyPart { index: 1, at: 2 }),
+            (".", .DotPart { index: 1, at: 0 }),
+            ("..", .DotPart { index: 1, at: 0 }),
+            ("../x", .DotPart { index: 1, at: 0 }),
+            ("a/../x", .DotPart { index: 1, at: 2 }),
+            ("a/b\0c", .BadByte { index: 1, at: 3, byte: 0 }),
+        ]
+        for (name, e) in cases {
+            assert failure(["package.blood", name.clone(), "/"], ".") == .Some(.Argument(e))
         }
     }
 }
 
 test "a name with a backslash or a colon is invalid on Windows" {
-    for name in ["\\etc", "..\\x", "a\\..\\x", "C:x", "C:/x"] {
-        assert (try check_name(.Windows, name)).is_err()
-        assert (try check_name(.Posix, name)).is_ok()
+    let cases: Vec<(str, Error)> = [
+        ("\\etc", .BadByte { index: 0, at: 0, byte: '\\' }),
+        ("..\\x", .BadByte { index: 0, at: 2, byte: '\\' }),
+        ("a/b\\..\\x", .BadByte { index: 0, at: 3, byte: '\\' }),
+        ("C:x", .BadByte { index: 0, at: 1, byte: ':' }),
+        ("C:/x", .BadByte { index: 0, at: 1, byte: ':' }),
+    ]
+    for (name, e) in cases {
+        assert (try check_name(.Windows, name, 0)).err() == .Some(e)
+        assert (try check_name(.Posix, name, 0)).is_ok()
     }
-    assert (try check_name(.Windows, ".config/app.toml")).is_ok()
+    assert (try check_name(.Windows, ".config/app.toml", 0)).is_ok()
+}
+
+test "an error says what is wrong and where" {
+    let cases: Vec<(Error, str)> = [
+        (
+            .EmptyPart { index: 1, at: 2 },
+            "names[1] has an empty part at byte 2; a name can't be empty, start or end with `/`, or contain `//`",
+        ),
+        (
+            .DotPart { index: 0, at: 3 },
+            "names[0] has a `.` or `..` part at byte 3; a name must be a path below the searched directory",
+        ),
+        (.BadByte { index: 0, at: 4, byte: 0 }, "names[0] contains a NUL byte at byte 4"),
+        (.BadByte { index: 0, at: 1, byte: '\\' }, "names[0] contains `\\` at byte 1; separate the parts with `/`"),
+        (
+            .BadByte { index: 0, at: 1, byte: ':' },
+            "names[0] contains `:` at byte 1; a name can't select a drive or a stream",
+        ),
+        (
+            .StopOutside,
+            "stop is neither the first searched directory nor one of its parents; check that start and stop are spelled the same way",
+        ),
+    ]
+    for (e, text) in cases { assert "$e" == text }
 }
 
 test "find_all returns every match, nearest first" {
@@ -252,13 +306,10 @@ test "find_all fails like find" {
     provide { std.sys.Host } {
         let tmp = std.r#test.TempDir.with_prefix("bfind_up")?
         defer std.r#test.TempDir.close_quiet(move tmp)
-        let .Some(missing) = (try find_all(["x"], tmp.join("missing")?)).err() else { assert false; return }
-        assert missing.kind == .NotFound
-        let .Some(name) = (try find_all(["../x"], tmp.path())).err() else { assert false; return }
-        assert name.kind == .Invalid
-        let stop: Option<str> = .Some(tmp.join("missing")?)
-        let .Some(outside) = (try find_all(["x"], tmp.path(), stop: move stop)).err() else { assert false; return }
-        assert outside.kind == .Invalid
+        let missing = tmp.join("missing")?
+        assert try_find_all(["x"], missing) == .Err(.Io(std.sys.io(.NotFound, missing)))
+        assert try_find_all(["../x"], tmp.path()) == .Err(.Argument(.DotPart { index: 0, at: 0 }))
+        assert try_find_all(["x"], tmp.path(), stop: .Some(missing)) == .Err(.Argument(.StopOutside))
     }
 }
 
@@ -271,8 +322,7 @@ test "an error above a match fails find_all but not find" {
         std.sys.Fs.symlink(link, link)?
         let start = tmp.join("a")?
         assert find(["marker"], start)? == .Some(tmp.join("a/marker")?)
-        let .Some(e) = (try find_all(["marker"], start)).err() else { assert false; return }
-        assert e.path == link
+        assert try_find_all(["marker"], start) == .Err(.Io(std.sys.io_of(std.os.ELOOP, link)))
     }
 }
 
@@ -283,9 +333,7 @@ test "start, stop and names are not matched to another spelling" {
         // On some filesystems, both spellings are the same directory.
         for (start, stop) in [("a", "A"), ("\u{fc}", "u\u{308}")] {
             dir(tmp, start)?
-            let .Some(e) = failure(["marker"], tmp.join(start)?, stop: .Some(tmp.join(stop)?)) else { assert false; return }
-            assert e.kind == .Invalid
-            assert e.path == tmp.join(stop)?
+            assert failure(["marker"], tmp.join(start)?, stop: .Some(tmp.join(stop)?)) == .Some(.Argument(.StopOutside))
         }
         file(tmp, "a/marker")?
         let spellings: u64 = if std.sys.Fs.exists(tmp.join("a/MARKER")?)? { 2 } else { 1 }
@@ -302,9 +350,7 @@ test "a start or stop with a symlink that is not UTF-8 is invalid" {
         let _ = std.sys.Process.run(ln)?
         let link = tmp.join("link")?
         for (start, stop) in [(link.clone(), "/"), (tmp.path().clone(), link.clone())] {
-            let .Some(e) = failure(["marker"], start, stop: .Some(stop.clone())) else { assert false; return }
-            assert e.kind == .Invalid
-            assert e.path == link
+            assert failure(["marker"], start, stop: .Some(stop.clone())) == .Some(.Io(std.sys.io(.Invalid, link)))
         }
         assert find(["link"], tmp.path())? == .None
     }
