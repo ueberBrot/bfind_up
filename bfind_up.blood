@@ -23,19 +23,21 @@ pub struct Options {
 /// that comes first in `names` wins.
 ///
 /// `options.stop` is searched too. It must be the first searched directory or one of its parents.
+/// The resolved paths are compared as text, so write `start` and `stop` with the same case.
 ///
 /// `start` and `stop` can be relative to the working directory. Their symlinks are resolved before
 /// the search, so the result is absolute and the parents are the real ones. If the match itself is
 /// a symlink, the result is the path of the link. A dangling link does not match.
 ///
 /// A name can have several parts, such as `.config/app.toml`. It can't be empty or absolute, and it
-/// can't contain `.` or `..` parts.
+/// can't contain `.` or `..` parts or a NUL byte. On Windows, it can't contain `\` or `:` either.
 ///
 /// Fails with `IoError`:
-/// - `NotFound` if `start` does not exist.
-/// - `Invalid` for a name or a `stop` that breaks the rules above.
-/// - The error of the filesystem, such as `Denied`, if a candidate can't be examined. The search
-///   ends there, because a match further up may not be the nearest one.
+/// - `NotFound` if `start` does not exist, or `NotDir` if its path uses a file as a directory.
+/// - `Invalid` for a name or a `stop` that breaks the rules above, and for a `start` or `stop` that
+///   resolves to a path that is not UTF-8.
+/// - The error of the filesystem, such as `Denied`, if `start`, `stop` or a candidate can't be
+///   examined. The search ends there, because a match further up may not be the nearest one.
 pub fn find(names: [str], start: str, options: Options = .{}) -> Option<str>
     needs { std.sys.Fs }
     fails { std.sys.IoError }
@@ -45,8 +47,9 @@ pub fn find(names: [str], start: str, options: Options = .{}) -> Option<str>
 
 /// Returns the paths of all matches for `names`, or an empty `Vec` if there is no match.
 ///
-/// The search and its errors are those of `find`, but it goes on after a match. The nearest directory
-/// comes first. Within one directory, the matches have the order of `names`.
+/// The search and its errors are those of `find`, but it goes on after a match. An error further up
+/// fails the call, also if there are matches already. The nearest directory comes first. Within one
+/// directory, the matches have the order of `names`.
 pub fn find_all(names: [str], start: str, options: Options = .{}) -> Vec<str>
     needs { std.sys.Fs }
     fails { std.sys.IoError }
@@ -58,10 +61,10 @@ priv fn search(names: [str], start: str, options: Options, first_only: bool) -> 
     needs { std.sys.Fs }
     fails { std.sys.IoError }
 {
-    for name in names {
-        check_name(name)?
-    }
     let flavor = std.path.host_flavor()
+    for name in names {
+        check_name(flavor, name)?
+    }
     let dir = std.sys.Fs.resolve(start)?
     if std.sys.Fs.stat(dir)?.kind != .Dir {
         dir = std.path.parent_in(flavor, dir) ?? dir
@@ -83,13 +86,18 @@ priv fn search(names: [str], start: str, options: Options, first_only: bool) -> 
                 if first_only { return found }
             }
         }
-        if last is .Some(stop) && stop == dir { break }
+        // Not `stop == dir`: on Windows, `is_under_in` ignores case, and the search must not pass `stop`.
+        if last is .Some(stop) && !std.path.is_under_in(flavor, dir, stop) { break }
         dir = std.path.parent_in(flavor, dir) catch { std.NotFound {} => break }
     }
     found
 }
 
-priv fn check_name(name: str) fails { std.sys.IoError } {
+priv fn check_name(flavor: std.path.PathFlavor, name: str) fails { std.sys.IoError } {
+    // On Windows, `\` also separates parts, and `:` can select another drive.
+    if name.contains("\0") || (flavor == .Windows && (name.contains("\\") || name.contains(":"))) {
+        fail std.sys.IoError { kind: .Invalid, path: name.clone() }
+    }
     for part in name.split("/") {
         if part.is_empty() || part == "." || part == ".." {
             fail std.sys.IoError { kind: .Invalid, path: name.clone() }

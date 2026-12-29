@@ -125,6 +125,8 @@ test "a start that does not exist fails" {
             let .Some(e) = failure(["marker"], start) else { assert false; return }
             assert e.kind == .NotFound
         }
+        let .Some(e) = failure(["marker"], tmp.join("marker/below")?) else { assert false; return }
+        assert e.kind == .NotDir
     }
 }
 
@@ -207,12 +209,20 @@ test "a name can have several parts" {
 
 test "a name that leaves its directory is invalid" {
     provide { std.sys.Host } {
-        for name in ["", ".", "..", "/etc", "../x", "a/../x", "a//b", "a/"] {
+        for name in ["", ".", "..", "/etc", "../x", "a/../x", "a//b", "a/", "a\0b"] {
             let .Some(e) = failure(["package.blood", name.clone()], ".") else { assert false; return }
             assert e.kind == .Invalid
             assert e.path == name
         }
     }
+}
+
+test "a name with a backslash or a colon is invalid on Windows" {
+    for name in ["\\etc", "..\\x", "a\\..\\x", "C:x", "C:/x"] {
+        assert (try check_name(.Windows, name)).is_err()
+        assert (try check_name(.Posix, name)).is_ok()
+    }
+    assert (try check_name(.Windows, ".config/app.toml")).is_ok()
 }
 
 test "find_all returns every match, nearest first" {
@@ -241,5 +251,22 @@ test "find_all fails like find" {
         assert missing.kind == .NotFound
         let .Some(name) = (try find_all(["../x"], tmp.path())).err() else { assert false; return }
         assert name.kind == .Invalid
+        let stop: Option<str> = .Some(tmp.join("missing")?)
+        let .Some(outside) = (try find_all(["x"], tmp.path(), stop: move stop)).err() else { assert false; return }
+        assert outside.kind == .Invalid
+    }
+}
+
+test "an error above a match fails find_all but not find" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("bfind_up")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        file(tmp, "a/marker")?
+        let link = tmp.join("marker")?
+        std.sys.Fs.symlink(link, link)?
+        let start = tmp.join("a")?
+        assert find(["marker"], start)? == .Some(tmp.join("a/marker")?)
+        let .Some(e) = (try find_all(["marker"], start)).err() else { assert false; return }
+        assert e.path == link
     }
 }
