@@ -37,7 +37,7 @@ impl Show for Error {
             .BadByte { index, at, byte: 0 } => "names[$index] contains a NUL byte at byte $at",
             .BadByte { index, at, byte: '\\' } => "names[$index] contains `\\` at byte $at; separate the parts with `/`",
             .BadByte { index, at, .. } => "names[$index] contains `:` at byte $at; a name can't select a drive or a stream",
-            .StopOutside => "stop is neither the first searched directory nor one of its parents; check that start and stop are spelled the same way",
+            .StopOutside => "stop is not one of the searched directories; it must be a directory from start up to the filesystem root, spelled the same way",
         })
     }
 }
@@ -61,7 +61,8 @@ impl Show for Error {
 /// Fails with `Error` for a name or a `stop` that breaks the rules above. A bad name fails before
 /// the search. Fails with `IoError` for a problem in the filesystem:
 /// - `NotFound` if `start` does not exist, or `NotDir` if its path uses a file as a directory.
-/// - `Invalid` if a path that is not UTF-8 comes up while `start` or `stop` is resolved.
+/// - `Invalid` if `start` or `stop` contains a NUL byte, or if a path that is not UTF-8 comes up
+///   while they are resolved.
 /// - The error of the filesystem, such as `Denied`, if `start`, `stop` or a candidate can't be
 ///   examined. The search ends there, because a match further up may not be the nearest one.
 pub fn find(names: [str], start: str, options: Options = .{}) -> Option<str>
@@ -107,7 +108,7 @@ priv fn search(names: [str], start: str, options: Options, first_only: bool) -> 
     let found: Vec<str> = []
     while true {
         for name in names {
-            let path = std.path.join_in(flavor, dir, name)
+            let path = join(flavor, dir, name)
             if matches(path, options.kind)? {
                 found.push(move path)
                 if first_only { return found }
@@ -135,6 +136,12 @@ priv fn check_name(flavor: std.path.PathFlavor, name: str, index: u64) fails { E
         }
         at += part.len() + 1
     }
+}
+
+priv fn join(flavor: std.path.PathFlavor, dir: str, name: str) -> str {
+    // Below a `\\?\` directory, Windows does not accept `/`.
+    if flavor == .Windows { return std.path.join_in(flavor, dir, name.replace("/", "\\")) }
+    std.path.join_in(flavor, dir, name)
 }
 
 priv fn matches(path: str, kind: Kind) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {

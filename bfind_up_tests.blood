@@ -143,6 +143,7 @@ test "a start that does not exist fails" {
         for start in [tmp.join("missing")?, tmp.join("missing/below")?, ""] {
             assert failure(["marker"], start) == .Some(.Io(std.sys.io(.NotFound, start)))
         }
+        assert failure(["marker"], "a\0b") == .Some(.Io(std.sys.io(.Invalid, "a\0b")))
         let below = tmp.join("marker/below")?
         assert failure(["marker"], below) == .Some(.Io(std.sys.io(.NotDir, below)))
     }
@@ -260,6 +261,12 @@ test "a name with a backslash or a colon is invalid on Windows" {
     assert (try check_name(.Windows, ".config/app.toml", 0)).is_ok()
 }
 
+test "on Windows, a name with several parts is joined with backslashes" {
+    assert join(.Windows, "C:\\w", ".config/app/a.toml") == "C:\\w\\.config\\app\\a.toml"
+    assert join(.Windows, "\\\\?\\C:\\w", ".config/a.toml") == "\\\\?\\C:\\w\\.config\\a.toml"
+    assert join(.Posix, "/w", ".config/a\\b") == "/w/.config/a\\b"
+}
+
 test "an error says what is wrong and where" {
     let cases: Vec<(Error, str)> = [
         (
@@ -278,7 +285,7 @@ test "an error says what is wrong and where" {
         ),
         (
             .StopOutside,
-            "stop is neither the first searched directory nor one of its parents; check that start and stop are spelled the same way",
+            "stop is not one of the searched directories; it must be a directory from start up to the filesystem root, spelled the same way",
         ),
     ]
     for (e, text) in cases { assert "$e" == text }

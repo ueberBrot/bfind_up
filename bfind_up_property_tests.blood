@@ -465,7 +465,7 @@ priv fn checks(flavor: std.path.PathFlavor, name: str, index: u64, mistake: Opti
         .Windows => ["C:\\", "C:\\w", "\\\\host\\share\\w", "\\\\?\\C:\\w"],
     }
     (try check_name(flavor, name, index)).err() == mistake && (mistake is .Some(_) || dirs.all { dir =>
-        let path = std.path.normalize_in(flavor, std.path.join_in(flavor, dir, name))
+        let path = std.path.normalize_in(flavor, join(flavor, dir, name))
         std.path.is_under_in(flavor, path, dir)
     })
 }
