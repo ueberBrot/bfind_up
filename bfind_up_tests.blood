@@ -597,6 +597,54 @@ test "in another filesystem layer, the system is not asked for a path" {
     }
 }
 
+test "a long start is resolved" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("bfind_up")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let below = "/d".repeat(40)
+        file(tmp, "real/marker")?
+        file(tmp, "real$below/marker")?
+        let root = tmp.path()
+        std.sys.Fs.symlink("real", "$root/link")?
+        let start = "$root/real$below"
+        let stop: Option<str> = .Some(root.clone())
+        for spelling in [start.clone(), "$start/", "$start/marker", "$root/link$below", "$root/link$below/marker"] {
+            assert find_all(["marker"], spelling, stop: stop.clone())? == ["$start/marker", "$root/real/marker"]
+            assert find_all(["marker"], spelling, stop: .Some(start.clone()))? == ["$start/marker"]
+        }
+        // Links with the name of their target, at the beginning and near the end, and a link at the end.
+        file(tmp, "far/real$below/marker")?
+        file(tmp, "far/twin/e/marker")?
+        dir(tmp, "near")?
+        std.sys.Fs.symlink("$root/far/real", "$root/near/real")?
+        std.sys.Fs.symlink("$root/far/twin", "$start/twin")?
+        std.sys.Fs.symlink("$root/far", "$start/end")?
+        std.sys.Fs.symlink("marker", "$start/file")?
+        let cases: [(str, str); 6] = [
+            ("near/real$below", "far/real$below"),
+            ("near/real$below/marker", "far/real$below"),
+            ("real$below/twin/e", "far/twin/e"),
+            ("real$below/end", ""),
+            ("real$below/file", "real$below"),
+            ("link$below/twin/e", "far/twin/e"),
+        ]
+        for (from, dir) in cases {
+            let nearest = "$root/${if dir.is_empty() { "" } else { "$dir/" }}marker"
+            if dir.is_empty() { file(tmp, "marker")? }
+            assert find(["marker"], "$root/$from")? == .Some(nearest)
+        }
+        let marker = "$start/marker"
+        assert failure(["marker"], marker, stop: .Some(marker.clone())) == .Some(.Argument(.StopOutside))
+        assert failure([], "$start/marker/") == .Some(.Io(std.sys.io(.NotDir, "$start/marker/")))
+        assert failure([], "$start/missing") == .Some(.Io(std.sys.io(.NotFound, "$start/missing")))
+        // On a filesystem that ignores case, this is the same directory, and it keeps its spelling.
+        let other = "$root/REAL$below"
+        if std.sys.Fs.exists(other)? {
+            assert find(["marker"], other)? == .Some("$other/marker")
+        }
+    }
+}
+
 /// A filesystem that can't resolve a path that ends with `stop`.
 priv layer NoStop: std.sys.Fs needs { std.sys.Fs } {
     fn resolve(path: str) -> str fails { std.sys.IoError } {

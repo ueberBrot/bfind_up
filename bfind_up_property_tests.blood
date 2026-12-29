@@ -431,7 +431,7 @@ priv fn reached(cases: [str]) -> verify.ReachTracker {
 }
 
 /// Searches random trees in `base`, which is a real directory.
-priv fn search_real_trees(base: str, mut seen: verify.ReachTracker)
+priv fn search_real_trees(base: str, trials: u64, mut seen: verify.ReachTracker)
     needs { std.sys.Fs, std.test.Asserts }
     fails { std.sys.IoError }
 {
@@ -443,7 +443,7 @@ priv fn search_real_trees(base: str, mut seen: verify.ReachTracker)
     for path in move dirs { nodes.push(Node { path, entry: .Dir(0o700) }) }
     let up = "../".repeat(levels(cwd).len() - 1)
     let system = Tree { base: base.clone(), cwd, up, planted: nodes.len(), nodes }
-    verify.property(seed: 1, trials: 300) { mut t => holds(mut t, system, mut seen) }
+    verify.property(seed: 1, trials: trials) { mut t => holds(mut t, system, mut seen) }
 }
 
 test "a search returns what the tree contains" {
@@ -492,7 +492,7 @@ test "a search returns what the tree contains" {
     provide { std.sys.Host } {
         let tmp = std.r#test.TempDir.with_prefix("bfind_up")?
         defer std.r#test.TempDir.close_quiet(move tmp)
-        search_real_trees(tmp.path(), mut seen)?
+        search_real_trees(tmp.path(), 300, mut seen)?
     }
     seen.assert_all()
 }
@@ -514,7 +514,29 @@ test "a search below the working directory returns what the tree contains" {
     provide { std.sys.Host } {
         let tmp = std.r#test.TempDir.new_in(std.sys.Fs.resolve(".")?, "bfind_up")?
         defer std.r#test.TempDir.close_quiet(move tmp)
-        search_real_trees(tmp.path(), mut seen)?
+        search_real_trees(tmp.path(), 300, mut seen)?
+    }
+    seen.assert_all()
+}
+
+test "a search in a deep directory returns what the tree contains" {
+    let seen = reached([
+        "start is a directory",
+        "start is a file",
+        "start is a link to a directory",
+        "start is a link to a file",
+        "start fails: ${std.sys.IoKind.NotFound}",
+        "start fails: ${std.sys.IoKind.NotDir}",
+        "start fails: ${std.sys.IoKind.Denied}",
+        "start goes through a link up to stop",
+        "start goes through a link after stop",
+    ])
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("bfind_up")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let base = "${tmp.path()}${"/d".repeat(25)}"
+        std.sys.Fs.make_dir_all(base)?
+        search_real_trees(base, 100, mut seen)?
     }
     seen.assert_all()
 }
