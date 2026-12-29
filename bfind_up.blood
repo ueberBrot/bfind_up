@@ -128,9 +128,12 @@ priv fn search(names: [str], start: str, options: Options, on_match: |move str| 
     let resolved = ""
     let last: Option<view str> = .None
     if options.stop is .Some(stop) {
-        resolved = std.sys.Fs.resolve(stop)?
-        if resolved != dir && !std.path.is_under_in(flavor, dir, resolved) { fail .StopOutside }
-        last = .Some(resolved)
+        let end: view str = if known_stop(flavor, stop, start, from) is .Some(n) { from[..n] } else {
+            resolved = std.sys.Fs.resolve(stop)?
+            resolved
+        }
+        if end != dir && !std.path.is_under_in(flavor, dir, end) { fail .StopOutside }
+        last = .Some(end)
     }
     while true {
         for name in names {
@@ -195,4 +198,37 @@ priv fn matches(found: Result<std.sys.FileKind, std.sys.IoError>, kind: Kind) ->
         .Err(e) if e.kind == .NotFound || e.kind == .NotDir => false,
         .Err(e) => fail e.clone(),
     }
+}
+
+/// What `path` is, or `.None` if a part after `from` is a link or can't be examined.
+priv fn kind_without_links(path: str, from: u64) -> Option<std.sys.FileKind> needs { std.sys.Fs } {
+    let kind: std.sys.FileKind = .Dir
+    let end = from
+    while end < path.len() {
+        end = std.text.find_byte_in(path, end + 1, path.len(), '/')
+        kind = (try std.sys.Fs.stat(path[..end].clone())).ok()?.kind
+        if kind == .Symlink { return .None }
+    }
+    .Some(kind)
+}
+
+/// The length of the resolved `stop` in the resolved `start`, if that is known without `resolve`.
+priv fn known_stop(flavor: std.path.PathFlavor, stop: str, start: str, from: str) -> Option<u64> needs { std.sys.Fs } {
+    if stop == start { return .Some(from.len()) }
+    if flavor != .Posix { return .None }
+    // Every parent of a resolved path is resolved too.
+    if is_parent_text(stop, from) { return .Some(stop.len()) }
+    // Without links between `stop` and `start`, both add the same text to the resolved `stop`.
+    if !is_parent_text(stop, start) { return .None }
+    let rest: view str = start[stop.len() + 1..]
+    // Each part of `rest` costs a `stat`, which takes up to two times longer than a `readlink`.
+    if rest.count("/") * 2 >= stop.count("/") { return .None }
+    if !from.ends_with("/$rest") || kind_without_links(start, stop.len()) is .None { return .None }
+    .Some(std.num.max(from.len() - rest.len() - 1, 1))
+}
+
+/// Whether `stop` is `path` or a parent of it, compared as text.
+priv fn is_parent_text(stop: str, path: str) -> bool {
+    if stop.is_empty() || !path.starts_with(stop) { return false }
+    stop == "/" || stop.len() == path.len() || path.byte(stop.len()) == '/'
 }
