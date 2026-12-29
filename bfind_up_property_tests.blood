@@ -320,6 +320,11 @@ priv fn clear(nodes: [Node]) needs { std.sys.Fs } fails { std.sys.IoError } {
     for i in 1..=nodes.len() { std.sys.Fs.remove(nodes[nodes.len() - i].path)? }
 }
 
+/// Removes what exists of the entries.
+priv fn clear_quiet(nodes: [Node]) needs { std.sys.Fs } {
+    for i in 1..=nodes.len() { let _ = try std.sys.Fs.remove(nodes[nodes.len() - i].path) }
+}
+
 /// Whether `find_all` returns all of `want`, and `find` the first match, also if an error comes
 /// after it.
 priv fn agrees(q: Query, want: Expected) -> bool needs { std.sys.Fs } {
@@ -352,6 +357,8 @@ priv fn trial(mut t: std.Tape, system: Tree, mut seen: verify.ReachTracker) -> b
     let tree = draw_tree(mut t, system)
     let planted = tree.nodes.slice(tree.planted, tree.nodes.len())
     for node in planted { t.show(node.path, node.entry) }
+    // What is left would break the next trials.
+    errdefer clear_quiet(planted)
     plant(planted)?
     let ok = true
     for _ in 0..=t.pick(8) {
@@ -470,7 +477,6 @@ priv fn checks(flavor: std.path.PathFlavor, name: str, index: u64, mistake: Opti
     })
 }
 
-// The loop in `search` uses these functions of `std`, but it can only run with the paths of the host.
 test "on Windows, the parents of a directory end at a stop in another spelling" {
     verify.property(seed: 1, trials: 2000) { mut t =>
         let dirs: Vec<str> = [["C:\\", "C:\\w", "\\\\host\\share\\", "\\\\?\\C:\\"][t.pick(4)].clone()]
@@ -484,9 +490,7 @@ test "on Windows, the parents of a directory end at a stop in another spelling" 
         let at = dirs[dirs.len() - 1].clone()
         t.show("start", at)
         t.show("stop", stop)
-        while std.path.is_under_in(.Windows, at, stop) {
-            at = std.path.parent_in(.Windows, at) ?? ""
-        }
+        while next_dir(.Windows, at, .Some(stop.clone())) is .Some(parent) { at = parent.clone() }
         at == dirs[last]
     }
 }

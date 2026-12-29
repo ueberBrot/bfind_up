@@ -47,12 +47,12 @@ pub fn find_all(names: [str], start: str, options: Options = .{}) -> Vec<str>
 - `start` can be relative to the working directory. If it is a file, the search begins in the directory that contains it. If it does not exist, the call fails with `NotFound`, or with `NotDir` if its path uses a file as a directory.
 - The result is an absolute path. Symlinks in `start` and `stop` are resolved first, so the search follows the real parents.
 - A symlink can match. It counts as the file or directory that it points to, and the result is the path of the link. A dangling link does not match, and a symlink loop is an error.
-- A name can have several parts, such as `.config/app.toml`. A name can't be empty or absolute, and it can't have a `.` or `..` part or a NUL byte. On Windows, it can't have `\` or `:` either. A name that breaks a rule fails before the search.
+- A name can have several parts, such as `.config/app.toml`. A name can't be empty or absolute, and it can't have a `.` or `..` part or a NUL byte. On Windows, it can't have `\` or `:` either. A name that breaks a rule fails before the search. Windows also refuses a part that ends with `.` or a space, and then the search fails with `Invalid`.
 - `stop` is compared as text. On a filesystem that ignores case or Unicode normalization, spell `start` and `stop` the same way.
 - If `names` lists a name twice, `find_all` returns its matches twice. Two spellings of one file do the same on a filesystem that ignores case.
 - `start` and `stop` are resolved as UTF-8. If the working directory or a symlink on the way is not UTF-8, the call can fail with `Invalid`. A NUL byte in `start` or `stop` also gives `Invalid`.
 
-A wrong argument fails with `Error`, and a problem in the filesystem fails with `std.sys.IoError`. Both print as a message. `Error` says which name is wrong and where, but it does not repeat the name:
+A wrong argument fails with `Error`, and a problem in the filesystem fails with `std.sys.IoError`. Catch each type in its own arm to print it, because an error that leaves `main` shows only its type. The message of `Error` says which name is wrong and where, but it does not repeat the name:
 
 ```text
 names[0] has a `.` or `..` part at byte 0; a name must be a path below the searched directory

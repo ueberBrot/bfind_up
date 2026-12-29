@@ -144,6 +144,7 @@ test "a start that does not exist fails" {
             assert failure(["marker"], start) == .Some(.Io(std.sys.io(.NotFound, start)))
         }
         assert failure(["marker"], "a\0b") == .Some(.Io(std.sys.io(.Invalid, "a\0b")))
+        assert failure(["marker"], tmp.path(), stop: .Some("a\0b")) == .Some(.Io(std.sys.io(.Invalid, "a\0b")))
         let below = tmp.join("marker/below")?
         assert failure(["marker"], below) == .Some(.Io(std.sys.io(.NotDir, below)))
     }
@@ -359,6 +360,6 @@ test "a start or stop with a symlink that is not UTF-8 is invalid" {
         for (start, stop) in [(link.clone(), "/"), (tmp.path().clone(), link.clone())] {
             assert failure(["marker"], start, stop: .Some(stop.clone())) == .Some(.Io(std.sys.io(.Invalid, link)))
         }
-        assert find(["link"], tmp.path())? == .None
+        assert find(["link"], tmp.path(), stop: .Some(tmp.path().clone()))? == .None
     }
 }
