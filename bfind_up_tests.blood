@@ -138,6 +138,11 @@ test "a search from a file begins in its directory" {
         file(tmp, "a/start.txt")?
         let start = tmp.join("a/start.txt")?
         assert find(["marker"], start, stop: .Some(tmp.join("a")?))? == .Some(tmp.join("a/marker")?)
+        // Not a directory, so neither can be the first searched directory. `/dev/null` is a device.
+        for path in [start.clone(), "/dev/null"] {
+            let .Some(e) = failure(["marker"], path, stop: .Some(path.clone())) else { assert false; return }
+            assert e.kind == .Invalid
+        }
     }
 }
 
