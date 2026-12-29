@@ -105,33 +105,31 @@ priv fn search(names: [str], start: str, options: Options, on_match: |move str| 
     for i in 0..names.len() {
         check_name(flavor, names[i], i)?
     }
-    let from = resolve(start)?
+    let from = std.sys.Fs.resolve(start)?
     let path = std.path.OsPath.new()
     let is_dir = true
     // What the first name is, if the check of `from` has already found it.
     let first: Option<Result<std.sys.FileKind, std.sys.IoError>> = .None
-    if from.kind is .Some(kind) {
-        is_dir = kind == .Dir
-    } else if flavor != .Posix || names.is_empty() || names[0].contains("/") {
-        is_dir = std.sys.Fs.stat(from.path)?.kind == .Dir
+    if flavor != .Posix || names.is_empty() || names[0].contains("/") {
+        is_dir = std.sys.Fs.stat(from)?.kind == .Dir
     } else {
         // If the first name is there, `from` is a directory and needs no `stat` of its own.
-        set_path(mut path, flavor, from.path, names[0])
+        set_path(mut path, flavor, from, names[0])
         match try std.sys.Fs.stat_os(path) {
             .Ok(found) => if found.kind != .Symlink { first = .Some(.Ok(found.kind)) },
             .Err(e) if e.kind == .NotDir => is_dir = false,
             .Err(e) => {
-                is_dir = std.sys.Fs.stat(from.path)?.kind == .Dir
+                is_dir = std.sys.Fs.stat(from)?.kind == .Dir
                 if is_dir { first = .Some(.Err(e)) }
             }
         }
     }
-    let dir: view str = if is_dir { from.path } else { std.path.parent_view_in(flavor, from.path) ?? from.path }
+    let dir: view str = if is_dir { from } else { std.path.parent_view_in(flavor, from) ?? from }
     let resolved = ""
     let last: Option<view str> = .None
     if options.stop is .Some(stop) {
-        let end: view str = if known_stop(flavor, stop, start, from) is .Some(n) { from.path[..n] } else {
-            resolved = resolve(stop)?.path
+        let end: view str = if known_stop(flavor, stop, start, from) is .Some(n) { from[..n] } else {
+            resolved = std.sys.Fs.resolve(stop)?
             resolved
         }
         if end != dir && !std.path.is_under_in(flavor, dir, end) { fail .StopOutside }
@@ -202,65 +200,6 @@ priv fn matches(found: Result<std.sys.FileKind, std.sys.IoError>, kind: Kind) ->
     }
 }
 
-/// A path without links, and what the calls that found it have shown.
-priv struct Resolved {
-    path: str,
-    kind: Option<std.sys.FileKind> = .None,
-    /// The length of the working directory, if `path` is that or below it.
-    working_dir: Option<u64> = .None,
-}
-
-/// Like `std.sys.Fs.resolve`, but with fewer calls for a path in the working directory or a long one.
-priv fn resolve(path: str) -> Resolved needs { std.sys.Fs } fails { std.sys.IoError } {
-    if std.path.host_flavor() == .Posix {
-        if resolve_in_working_dir(path) is .Some(found) { return found }
-        // For a long path, asking the system is faster than a `readlink` for each part.
-        let limit = if std.os.target() is .MacOs { 24 } else { 10 }
-        if path.starts_with("/") && path.count("/") > limit && resolve_long(path) is .Some(found) { return found }
-    }
-    Resolved { path: std.sys.Fs.resolve(path)? }
-}
-
-/// `.None` if `path` needs `std.sys.Fs.resolve`, which also finds the right error.
-priv fn resolve_in_working_dir(path: str) -> Option<Resolved> needs { std.sys.Fs } {
-    if path.starts_with("/") { return .None }
-    let kind: std.sys.FileKind = .Dir
-    let rest = ""
-    if path != "." {
-        // `./src/` is `src`, but only a directory can end with `/`.
-        rest = path[if path.starts_with("./") { 2 } else { 0 }..].clone()
-        let is_dir = rest.ends_with("/")
-        if is_dir { rest = rest[..rest.len() - 1].clone() }
-        if (try check_name(.Posix, rest, 0)).is_err() { return .None }
-        kind = kind_without_links(rest, 0)?
-        if is_dir && kind != .Dir { return .None }
-    }
-    let dir = working_dir()?
-    .Some(Resolved { working_dir: .Some(dir.len()), path: std.path.join(dir, rest), kind: .Some(kind) })
-}
-
-/// Asks the system for the path of the parent directory. `.None` if `path` needs `std.sys.Fs.resolve`.
-priv fn resolve_long(path: str) -> Option<Resolved> needs { std.sys.Fs } {
-    if (try check_name(.Posix, path[1..], 0)).is_err() { return .None }
-    let kind = (try std.sys.Fs.stat(path)).ok()?.kind
-    if kind == .Symlink { return .None }
-    let end = (try path.rfind("/")).ok()?
-    let dir = path[..end].clone()
-    let real = system_path(dir)?
-    if real != dir {
-        // The difference is often a link near the root, such as `/var` on macOS, and the paths have the
-        // same end. Then only the part before that end is resolved. `real` contains no links, so there
-        // are none in the end either.
-        let at = 0
-        while !real.ends_with(dir[at..]) { at = (try dir.find_from("/", at + 1)).ok()? }
-        // A link can have the name of its target, so the first name of the end is resolved too.
-        at = (try dir.find_from("/", at + 1)).ok()?
-        let front = (try std.sys.Fs.resolve(dir[..at].clone())).ok()?
-        if "$front${dir[at..]}" != real { return .None }
-    }
-    .Some(Resolved { path: std.path.join(real, path[end + 1..].clone()), kind: .Some(kind) })
-}
-
 /// What `path` is, or `.None` if a part after `from` is a link or can't be examined.
 priv fn kind_without_links(path: str, from: u64) -> Option<std.sys.FileKind> needs { std.sys.Fs } {
     let kind: std.sys.FileKind = .Dir
@@ -273,42 +212,19 @@ priv fn kind_without_links(path: str, from: u64) -> Option<std.sys.FileKind> nee
     .Some(kind)
 }
 
-priv fn working_dir() -> Option<str> needs { std.sys.Fs } {
-    let path = system_path(".")?
-    // After a removal, the path can be missing or belong to another directory.
-    let there = (try std.sys.Fs.stat(path)).ok()?.file_id()?
-    let here = (try std.sys.Fs.stat(".")).ok()?.file_id()?
-    if there != here { return .None }
-    .Some(path)
-}
-
-/// The path without links that the system has for a directory. On macOS, names have the stored case.
-priv fn system_path(dir: str) -> Option<str> needs { std.sys.Fs } {
-    // In another layer, `dir` can be another directory.
-    if !std.sys.allows_native_watch() { return .None }
-    if std.os.target() is .MacOs { return std.sys.pal_watch_darwin_canonical(dir) }
-    if dir == "." { return (try std.sys.Fs.read_link("/proc/self/cwd")).ok() }
-    // With `/.` at its end, only a directory opens.
-    let fd = (try std.sys.Fs.open("$dir/.", .Read)).ok()?
-    let path = (try std.sys.Fs.read_link("/proc/self/fd/${fd.borrow().raw_fd()}")).ok()
-    std.sys.Fs.close_quiet(move fd)
-    path
-}
-
 /// The length of the resolved `stop` in the resolved `start`, if that is known without `resolve`.
-priv fn known_stop(flavor: std.path.PathFlavor, stop: str, start: str, from: Resolved) -> Option<u64> needs { std.sys.Fs } {
-    if stop == start { return .Some(from.path.len()) }
+priv fn known_stop(flavor: std.path.PathFlavor, stop: str, start: str, from: str) -> Option<u64> needs { std.sys.Fs } {
+    if stop == start { return .Some(from.len()) }
     if flavor != .Posix { return .None }
     // Every parent of a resolved path is resolved too.
-    if is_parent_text(stop, from.path) { return .Some(stop.len()) }
-    if stop == "." { return from.working_dir }
+    if is_parent_text(stop, from) { return .Some(stop.len()) }
     // Without links between `stop` and `start`, both add the same text to the resolved `stop`.
     if !is_parent_text(stop, start) { return .None }
     let rest: view str = start[stop.len() + 1..]
     // Each part of `rest` costs a `stat`, which takes up to two times longer than a `readlink`.
     if rest.count("/") * 2 >= stop.count("/") { return .None }
-    if !from.path.ends_with("/$rest") || kind_without_links(start, stop.len()) is .None { return .None }
-    .Some(std.num.max(from.path.len() - rest.len() - 1, 1))
+    if !from.ends_with("/$rest") || kind_without_links(start, stop.len()) is .None { return .None }
+    .Some(std.num.max(from.len() - rest.len() - 1, 1))
 }
 
 /// Whether `stop` is `path` or a parent of it, compared as text.
