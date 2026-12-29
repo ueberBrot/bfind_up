@@ -1,5 +1,5 @@
 // These tests search random trees. `expect` works out each answer from the description of the tree,
-// without the filesystem and without the library. The test with real directories fails for root.
+// without the filesystem and without the library. The tests with real directories fail for root.
 namespace bfind_up
 
 @derive(Eq, Show)
@@ -125,6 +125,14 @@ priv fn expect(tree: Tree, q: Query, mut seen: verify.ReachTracker) -> Expected 
     }
     seen.reachable("start is a ${describe(tree, q.start)}")
     if !q.start.starts_with("/") { seen.reachable("start is relative") }
+    if q.start == "." { seen.reachable("start is the working directory") }
+    if q.start != "." && !q.start.starts_with("/") && !q.start.starts_with("../") {
+        seen.reachable("start is below the working directory")
+        let text = "${tree.cwd}/${q.start.strip_prefix("./") ?? q.start}"
+        if (try follow(tree, q.start)).ok() is .Some(real) && !text.starts_with(real) {
+            seen.reachable("start goes through a link below the working directory")
+        }
+    }
     let dirs = levels(dir)
     if q.stop is .Some(stop) {
         let last = follow(tree, stop) catch {
@@ -178,6 +186,7 @@ priv fn expect(tree: Tree, q: Query, mut seen: verify.ReachTracker) -> Expected 
 
 /// Notes how the text of `stop` relates to `start`. `from` and `last` are the resolved paths.
 priv fn note_stop(start: str, from: str, stop: str, last: str, mut seen: verify.ReachTracker) {
+    if stop == "." { seen.reachable("stop is the working directory") }
     if stop == start { seen.reachable("stop is start") }
     if stop.is_empty() || stop.ends_with("/") { return }
     if from.starts_with("$stop/") { seen.reachable("stop is the text of a parent") }
@@ -294,7 +303,10 @@ priv fn draw_spelling(mut t: std.Tape, tree: Tree, path: str) -> str {
         _ => if path.is_empty() { "/" } else { "" },
     }
     let spelling = "$path$tail"
-    if tree.up.is_empty() || t.pick(4) != 1 { spelling } else { "${tree.up}${spelling[1..]}" }
+    if tree.up.is_empty() || t.pick(4) != 1 { return spelling }
+    if path == tree.cwd { return ".$tail" }
+    if !path.starts_with("${tree.cwd}/") { return "${tree.up}${spelling[1..]}" }
+    "${["", "./"][t.pick(2)]}${spelling[tree.cwd.len() + 1..]}"
 }
 
 /// The beginning of `path`, which ends before a `/` or anywhere.
@@ -315,7 +327,7 @@ priv fn draw_query(mut t: std.Tape, tree: Tree) -> Query {
         }
         names.push(std.text.join(parts, "/"))
     }
-    let path = draw_path(mut t, tree)
+    let path = if t.pick(8) == 1 { tree.cwd.clone() } else { draw_path(mut t, tree) }
     let start = draw_spelling(mut t, tree, path)
     let stop: Option<str> = .None
     if t.pick(4) != 0 {
@@ -418,6 +430,22 @@ priv fn reached(cases: [str]) -> verify.ReachTracker {
     seen
 }
 
+/// Searches random trees in `base`, which is a real directory.
+priv fn search_real_trees(base: str, mut seen: verify.ReachTracker)
+    needs { std.sys.Fs, std.test.Asserts }
+    fails { std.sys.IoError }
+{
+    let cwd = std.sys.Fs.resolve(".")?
+    let dirs = levels(base)
+    dirs.append_move(levels(cwd))
+    dirs.push("/dev")
+    let nodes: Vec<Node> = [Node { path: "/dev/null", entry: .Device }]
+    for path in move dirs { nodes.push(Node { path, entry: .Dir(0o700) }) }
+    let up = "../".repeat(levels(cwd).len() - 1)
+    let system = Tree { base: base.clone(), cwd, up, planted: nodes.len(), nodes }
+    verify.property(seed: 1, trials: 300) { mut t => holds(mut t, system, mut seen) }
+}
+
 test "a search returns what the tree contains" {
     let seen = reached([
         "bad name",
@@ -464,15 +492,29 @@ test "a search returns what the tree contains" {
     provide { std.sys.Host } {
         let tmp = std.r#test.TempDir.with_prefix("bfind_up")?
         defer std.r#test.TempDir.close_quiet(move tmp)
-        let cwd = std.sys.Fs.resolve(".")?
-        let dirs = levels(tmp.path())
-        dirs.append_move(levels(cwd))
-        dirs.push("/dev")
-        let nodes: Vec<Node> = [Node { path: "/dev/null", entry: .Device }]
-        for path in move dirs { nodes.push(Node { path, entry: .Dir(0o700) }) }
-        let up = "../".repeat(levels(cwd).len() - 1)
-        let system = Tree { base: tmp.path().clone(), cwd, up, planted: nodes.len(), nodes }
-        verify.property(seed: 1, trials: 300) { mut t => holds(mut t, system, mut seen) }
+        search_real_trees(tmp.path(), mut seen)?
+    }
+    seen.assert_all()
+}
+
+test "a search below the working directory returns what the tree contains" {
+    let seen = reached([
+        "start is the working directory",
+        "start is below the working directory",
+        "start goes through a link below the working directory",
+        "start is a link to a directory",
+        "start fails: ${std.sys.IoKind.NotFound}",
+        "start fails: ${std.sys.IoKind.NotDir}",
+        "start fails: ${std.sys.IoKind.Denied}",
+        "stop is the working directory",
+        "stop is start",
+        "stop is the text of a parent",
+        "start goes through a link after stop",
+    ])
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new_in(std.sys.Fs.resolve(".")?, "bfind_up")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        search_real_trees(tmp.path(), mut seen)?
     }
     seen.assert_all()
 }
