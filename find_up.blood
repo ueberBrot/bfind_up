@@ -1,4 +1,4 @@
-/// Finds the nearest file or directory with a given name, in a directory or in one of its parents.
+/// Finds files and directories with a given name, in a directory and in its parents.
 namespace find_up
 
 /// What an entry must be to match. Symlinks count as what they point to.
@@ -40,6 +40,24 @@ pub fn find(names: [str], start: str, options: Options = .{}) -> Option<str>
     needs { std.sys.Fs }
     fails { std.sys.IoError }
 {
+    search(names, start, options, true)?.get_cloned(0)
+}
+
+/// Returns the paths of all matches for `names`, or an empty `Vec` if there is no match.
+///
+/// The search and its errors are those of `find`, but it goes on after a match. The nearest directory
+/// comes first. Within one directory, the matches have the order of `names`.
+pub fn find_all(names: [str], start: str, options: Options = .{}) -> Vec<str>
+    needs { std.sys.Fs }
+    fails { std.sys.IoError }
+{
+    search(names, start, options, false)?
+}
+
+priv fn search(names: [str], start: str, options: Options, first_only: bool) -> Vec<str>
+    needs { std.sys.Fs }
+    fails { std.sys.IoError }
+{
     for name in names {
         check_name(name)?
     }
@@ -56,15 +74,19 @@ pub fn find(names: [str], start: str, options: Options = .{}) -> Option<str>
         }
         last = .Some(move resolved)
     }
+    let found: Vec<str> = []
     while true {
         for name in names {
             let path = std.path.join_in(flavor, dir, name)
-            if matches(path, options.kind)? { return .Some(move path) }
+            if matches(path, options.kind)? {
+                found.push(move path)
+                if first_only { return found }
+            }
         }
         if last is .Some(stop) && stop == dir { break }
         dir = std.path.parent_in(flavor, dir) catch { std.NotFound {} => break }
     }
-    .None
+    found
 }
 
 priv fn check_name(name: str) fails { std.sys.IoError } {

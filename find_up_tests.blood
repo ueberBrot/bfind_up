@@ -214,3 +214,32 @@ test "a name that leaves its directory is invalid" {
         }
     }
 }
+
+test "find_all returns every match, nearest first" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("find-up")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        file(tmp, "x")?
+        dir(tmp, "a/x")?
+        file(tmp, "a/b/y")?
+        file(tmp, "a/b/x")?
+        let start = tmp.join("a/b")?
+        let stop: Option<str> = .Some(tmp.path().clone())
+        assert find_all(["y", "x"], start, stop: stop.clone())?
+            == [tmp.join("a/b/y")?, tmp.join("a/b/x")?, tmp.join("a/x")?, tmp.join("x")?]
+        assert find_all(["x"], start, kind: .File, stop: stop.clone())? == [tmp.join("a/b/x")?, tmp.join("x")?]
+        assert find_all(["x"], start, stop: .Some(start.clone()))? == [tmp.join("a/b/x")?]
+        assert find_all(["no-such-name"], start, stop: stop)?.is_empty()
+    }
+}
+
+test "find_all fails like find" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("find-up")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let .Some(missing) = (try find_all(["x"], tmp.join("missing")?)).err() else { assert false; return }
+        assert missing.kind == .NotFound
+        let .Some(name) = (try find_all(["../x"], tmp.path())).err() else { assert false; return }
+        assert name.kind == .Invalid
+    }
+}

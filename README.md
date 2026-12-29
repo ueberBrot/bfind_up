@@ -1,6 +1,6 @@
 # find_up
 
-A Blood library that finds the nearest file or directory with a given name. It searches a directory first and then each parent, for example to find the `package.blood` or `.git` that a path belongs to.
+A Blood library that finds files and directories with a given name. It searches a directory first and then each parent, for example to find the `package.blood` or `.git` that a path belongs to.
 
 ## Install
 
@@ -33,12 +33,17 @@ test "find the package manifest above this folder" {
 pub fn find(names: [str], start: str, options: Options = .{}) -> Option<str>
     needs { std.sys.Fs }
     fails { std.sys.IoError }
+
+pub fn find_all(names: [str], start: str, options: Options = .{}) -> Vec<str>
+    needs { std.sys.Fs }
+    fails { std.sys.IoError }
 ```
 
-- The nearest directory wins. If one directory has several matches, the name that comes first in `names` wins.
+- `find` returns the nearest match. If one directory has several matches, the name that comes first in `names` wins.
+- `find_all` returns every match, for example all config files that apply to a directory. The order is the same: nearest directory first, then the order of `names`.
 - `kind` is `.File`, `.Dir` or `.Either`. The default is `.Either`.
 - `stop` is the last directory to search, and it is searched too. It must be the first searched directory or one of its parents. Otherwise the call fails with `Invalid`. Without `stop`, the search ends at the filesystem root.
-- `.None` means that nothing matched. A filesystem error, such as a directory without permission, fails with `IoError` and ends the search.
+- `.None` or an empty `Vec` means that nothing matched. A filesystem error, such as a directory without permission, fails with `IoError` and ends the search.
 - `start` can be relative to the working directory. If it is a file, the search begins in the directory that contains it. If it does not exist, the call fails with `NotFound`.
 - The result is an absolute path. Symlinks in `start` and `stop` are resolved first, so the search follows the real parents.
 - A symlink can match. It counts as the file or directory that it points to, and the result is the path of the link. A dangling link does not match, and a symlink loop is an error.
