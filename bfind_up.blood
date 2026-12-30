@@ -49,12 +49,14 @@ impl Show for Error {
 /// that comes first in `names` wins.
 ///
 /// `options.stop` is searched too. It must be the first searched directory or one of its parents.
-/// Anything else is `StopOutside`, also a path that does not exist. The resolved paths are compared
-/// as text, so spell `start` and `stop` the same way.
+/// Anything else is `StopOutside`, also a path that does not exist, unless it can't be resolved (see
+/// `IoError` below). The resolved paths are compared as text, so spell `start` and `stop` the same
+/// way.
 ///
 /// `start` and `stop` can be relative to the working directory. Their symlinks are resolved before
 /// the search, so the result is absolute and the parents are the real ones. If the match itself is
-/// a symlink, the result is the path of the link. A dangling link does not match.
+/// a symlink, the result is the path of the link. A dangling link does not match. In
+/// `std.sys.MemFs`, use absolute paths for both, because it does not make a relative path absolute.
 ///
 /// A name can have several parts, such as `.config/app.toml`. It can't be empty or absolute, and it
 /// can't contain `.` or `..` parts or a NUL byte. On Windows, it can't contain `\` or `:` either.
@@ -63,7 +65,8 @@ impl Show for Error {
 ///
 /// Fails with `Error` for a name or a `stop` that breaks the rules above. A bad name fails before
 /// the search. Fails with `IoError` for a problem in the filesystem:
-/// - `NotFound` if `start` does not exist, or if `start` or `stop` is empty.
+/// - `NotFound` if `start` does not exist, if `start` or `stop` is empty, or if `stop` has a `..`
+///   after a part that does not exist.
 /// - `NotDir` if `start` or `stop` uses a file as a directory.
 /// - `Invalid` if `start` or `stop` contains a NUL byte, or if a path that is not UTF-8 comes up
 ///   while they are resolved.
@@ -73,7 +76,8 @@ pub fn find(names: [str], start: str, options: Options = .{}) -> Option<str>
     needs { std.sys.Fs }
     fails { Error, std.sys.IoError }
 {
-    search(names, start, options, true)?.get_cloned(0)
+    let found = search(names, start, options, true)?
+    found.try_pop()
 }
 
 /// Returns the paths of all matches for `names`, or an empty `Vec` if there is no match.
@@ -124,17 +128,16 @@ priv fn search(names: [str], start: str, options: Options, first_only: bool) -> 
 /// `index` is the position of `name` in `names`.
 priv fn check_name(flavor: std.path.PathFlavor, name: str, index: u64) fails { Error } {
     let at: u64 = 0
-    for part in name.split_views("/") {
-        if part.is_empty() { fail .EmptyPart { index, at } }
-        if part == "." || part == ".." { fail .DotPart { index, at } }
-        for i in 0..part.len() {
-            let byte = part.byte(i)
+    while at <= name.len() {
+        let end = std.text.find_byte_in(name, at, name.len(), '/')
+        if at == end { fail .EmptyPart { index, at } }
+        if name[at..end] is "." | ".." { fail .DotPart { index, at } }
+        for i in at..end {
+            let byte = name.byte(i)
             // On Windows, `\` also separates parts, and `:` can select another drive.
-            if byte == 0 || (flavor == .Windows && (byte == '\\' || byte == ':')) {
-                fail .BadByte { index, at: at + i, byte }
-            }
+            if byte == 0 || (flavor == .Windows && byte is '\\' | ':') { fail .BadByte { index, at: i, byte } }
         }
-        at += part.len() + 1
+        at = end + 1
     }
 }
 

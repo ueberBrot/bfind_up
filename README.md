@@ -51,13 +51,13 @@ pub fn find_all(names: [str], start: str, options: Options = .{}) -> Vec<str>
 
 - `start` can be relative to the working directory. If it is a file, the search begins in its directory.
 - `stop` must be the first searched directory or one of its parents. Spell `start` and `stop` the same way, because they are compared as text.
-- A name can have several parts, such as `.config/app.toml`. It cannot be empty or absolute, and it cannot have a `.` or `..` part or a NUL byte. On Windows, `\` and `:` are not allowed either.
+- A name can have several parts, such as `.config/app.toml`. Each part must have text, so an empty name, `/a`, `a/` and `a//b` are errors. A part cannot be `.` or `..`, and a name cannot contain a NUL byte. On Windows, `\` and `:` are not allowed either.
 - Symlinks in `start` and `stop` are resolved first, so the search follows the real parents.
 - A symlink matches as the file or directory that it points to. The result is the path of the link. A dangling link does not match.
 
 ## Errors
 
-- `Error`: a name or `stop` breaks a rule. For a name, the message says which one and where.
+- `Error`: `EmptyPart`, `DotPart` or `BadByte` for a name that breaks a rule, and `StopOutside` for such a `stop`. For a name, the message says which one and where.
 - `std.sys.IoError`: a problem in the filesystem, such as `NotFound` for a missing `start`, or `Denied`. It ends the search. `find_all` then returns nothing, also if it already found matches.
 
 If nothing matches, the result is `.None` or an empty `Vec`.
