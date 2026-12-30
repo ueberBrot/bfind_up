@@ -10,7 +10,7 @@ A Blood library that finds files and directories by name in a directory and its 
 ## Install
 
 ```sh
-blood pkg add github:ueberBrot/bfind_up@v0.0.1 --caps Fs
+blood pkg add github:ueberBrot/bfind_up@v0.0.2 --caps Fs
 ```
 
 You need Blood 0.0.28. The library has no dependencies and needs only the capability `Fs`. It is tested on macOS and Linux, but not on Windows.
