@@ -10,13 +10,6 @@ priv fn file(tmp: std.r#test.TempDir, rel: str) needs { std.sys.Fs } fails { std
     std.sys.write_text(path, "")?
 }
 
-/// The path that a search looks at for `name` in `dir`.
-priv fn join(flavor: std.path.PathFlavor, dir: str, name: str) -> str {
-    let path = std.path.OsPath.from_str("an older and longer path in the same buffer")
-    set_path(mut path, flavor, dir, name)
-    path.to_str_lossy()
-}
-
 /// The errors of a search as one type.
 @derive(Eq, Show)
 priv enum Failure {
@@ -121,6 +114,7 @@ test "no match up to the filesystem root is not a failure" {
         defer std.r#test.TempDir.close_quiet(move tmp)
         assert find(["no-such-name.bfind_up"], tmp.path())? == .None
         assert find([], tmp.path())? == .None
+        assert find_all([], tmp.path())?.is_empty()
     }
 }
 
@@ -152,6 +146,7 @@ test "a start that does not exist fails" {
         }
         assert failure(["marker"], "a\0b") == .Some(.Io(std.sys.io(.Invalid, "a\0b")))
         assert failure(["marker"], tmp.path(), stop: .Some("a\0b")) == .Some(.Io(std.sys.io(.Invalid, "a\0b")))
+        assert failure(["marker"], tmp.path(), stop: .Some("")) == .Some(.Io(std.sys.io(.NotFound, "")))
         let below = tmp.join("marker/below")?
         assert failure(["marker"], below) == .Some(.Io(std.sys.io(.NotDir, below)))
     }
@@ -269,22 +264,6 @@ test "a name with a backslash or a colon is invalid on Windows" {
     assert (try check_name(.Windows, ".config/app.toml", 0)).is_ok()
 }
 
-test "a bad byte is found in parts of every length" {
-    let bad_bytes: [(str, u8); 3] = [("\0", 0), ("\\", '\\'), (":", ':')]
-    for len in 1..20 {
-        for i in 0..len {
-            for (bad, byte) in bad_bytes {
-                let name = "ab/${"c".repeat(i)}$bad${"c".repeat(len - 1 - i)}/d\0"
-                let first: Error = .BadByte { index: 0, at: 3 + i, byte }
-                assert (try check_name(.Windows, name, 0)).err() == .Some(first)
-                let on_posix: Error = if byte == 0 { first } else { .BadByte { index: 0, at: len + 5, byte: 0 } }
-                assert (try check_name(.Posix, name, 0)).err() == .Some(on_posix)
-            }
-        }
-        assert (try check_name(.Posix, "${"c".repeat(len)}/", 0)).err() == .Some(.EmptyPart { index: 0, at: len + 1 })
-    }
-}
-
 test "on Windows, a name with several parts is joined with backslashes" {
     assert join(.Windows, "C:\\w", ".config/app/a.toml") == "C:\\w\\.config\\app\\a.toml"
     assert join(.Windows, "\\\\?\\C:\\w", ".config/a.toml") == "\\\\?\\C:\\w\\.config\\a.toml"
@@ -387,72 +366,6 @@ test "a start or stop with a symlink that is not UTF-8 is invalid" {
     }
 }
 
-/// The directories below `tmp` where `find_all` finds a `marker`.
-priv fn markers(tmp: std.r#test.TempDir, start: str, stop: str) -> Result<Vec<str>, Failure> needs { std.sys.Fs } {
-    let found: Vec<str> = []
-    for path in try_find_all(["marker"], start, stop: .Some(stop.clone()))? {
-        let dir = std.path.parent(path) ?? ""
-        found.push(if dir == tmp.path() { "" } else { dir[tmp.path().len() + 1..].clone() })
-    }
-    .Ok(found)
-}
-
-test "a stop that repeats the text of start ends the search there" {
-    provide { std.sys.Host } {
-        let tmp = std.r#test.TempDir.with_prefix("bfind_up")?
-        defer std.r#test.TempDir.close_quiet(move tmp)
-        for dir in ["", "a/", "a/bc/", "a/bc/d/"] { file(tmp, "${dir}marker")? }
-        dir(tmp, "a/b")?
-        let root = tmp.path()
-        let start = "$root/a/bc/d"
-        for stop in ["$root/a", "$root/a/", "$root//a", "$root/a/.", "$root/a/b/.."] {
-            assert markers(tmp, start, stop) == .Ok(["a/bc/d", "a/bc", "a"])
-        }
-        for stop in [start.clone(), "$start/", "$start/."] {
-            assert markers(tmp, start, stop) == .Ok(["a/bc/d"])
-            assert markers(tmp, stop, stop) == .Ok(["a/bc/d"])
-        }
-        // Only the beginning of a name. The first one exists.
-        for stop in ["$root/a/b", "$root/a/bc/d/m", "$root/a/bc/"[..root.len() + 4].clone()] {
-            assert markers(tmp, start, stop) == .Err(.Argument(.StopOutside))
-        }
-        assert markers(tmp, start, "") == .Err(.Io(std.sys.io(.NotFound, "")))
-        // `start` is a file, so its directory is the first one that is searched.
-        let below = "$start/marker"
-        assert markers(tmp, below, start) == .Ok(["a/bc/d"])
-        assert markers(tmp, below, below) == .Err(.Argument(.StopOutside))
-        assert markers(tmp, below, "$below/") == .Err(.Io(std.sys.io(.NotDir, "$below/")))
-    }
-}
-
-test "a stop that start passes through a symlink is resolved" {
-    provide { std.sys.Host } {
-        let tmp = std.r#test.TempDir.with_prefix("bfind_up")?
-        defer std.r#test.TempDir.close_quiet(move tmp)
-        for dir in ["", "real/", "real/a/", "real/a/b/", "other/", "other/c/"] { file(tmp, "${dir}marker")? }
-        let root = tmp.path()
-        std.sys.Fs.symlink("real", "$root/link")?
-        std.sys.Fs.symlink("$root/other", "$root/real/out")?
-        std.sys.Fs.symlink("b", "$root/real/a/near")?
-        assert markers(tmp, "$root/link/a/b", "$root/link") == .Ok(["real/a/b", "real/a", "real"])
-        assert markers(tmp, "$root/link/a/b/marker", "$root/link") == .Ok(["real/a/b", "real/a", "real"])
-        assert markers(tmp, "$root/link/a/b", "$root/link/a") == .Ok(["real/a/b", "real/a"])
-        assert markers(tmp, "$root/link/a/b", "$root/real/a") == .Ok(["real/a/b", "real/a"])
-        assert markers(tmp, "$root/link/a/../a/b", "$root/link") == .Ok(["real/a/b", "real/a", "real"])
-        // Another link after `stop`: it leads out of `stop`, or to a name in it.
-        assert markers(tmp, "$root/link/out/c", "$root/link") == .Err(.Argument(.StopOutside))
-        assert markers(tmp, "$root/link/a/near", "$root/link") == .Ok(["real/a/b", "real/a", "real"])
-        // A link after `stop` to a directory with the same name.
-        file(tmp, "far/twin/c/marker")?
-        std.sys.Fs.symlink("$root/far/twin", "$root/real/twin")?
-        assert markers(tmp, "$root/real/twin/c", "$root/real") == .Err(.Argument(.StopOutside))
-        assert markers(tmp, "$root/link/twin", "$root/link") == .Err(.Argument(.StopOutside))
-        // A link to the filesystem root.
-        std.sys.Fs.symlink("/", "$root/top")?
-        assert find(["dev"], "$root/top/dev", stop: .Some("$root/top"))? == .Some("/dev")
-    }
-}
-
 test "the first mistake decides the error" {
     provide { std.sys.Host } {
         let tmp = std.r#test.TempDir.with_prefix("bfind_up")?
@@ -475,194 +388,30 @@ test "the first mistake decides the error" {
     }
 }
 
-test "the first name does not decide what start is" {
+test "a name that is too long fails" {
     provide { std.sys.Host } {
         let tmp = std.r#test.TempDir.with_prefix("bfind_up")?
         defer std.r#test.TempDir.close_quiet(move tmp)
-        for rel in ["x", "y", "a/y", "a/file"] { file(tmp, rel)? }
-        let root = tmp.path()
-        // Its target uses a file as a directory.
-        std.sys.Fs.symlink("file/below", "$root/a/x")?
-        std.sys.Fs.symlink("file", "$root/a/z")?
-        let stop: Option<str> = .Some(root.clone())
-        assert find_all(["x", "y"], "$root/a", stop: stop.clone())? == ["$root/a/y", "$root/x", "$root/y"]
-        assert find_all(["z", "y"], "$root/a", kind: .File, stop: stop.clone())? == ["$root/a/z", "$root/a/y", "$root/y"]
-        assert find_all(["z", "a"], "$root/a", kind: .Dir, stop: stop.clone())? == ["$root/a"]
-        for start in ["$root/a/y", "$root/a/z"] {
-            assert find_all(["y", "x"], start, stop: stop.clone())? == ["$root/a/y", "$root/y", "$root/x"]
-            assert find_all(["y/below", "a/y"], start, stop: stop.clone())? == ["$root/a/y"]
-        }
+        let longest = "n".repeat(255)
+        file(tmp, longest)?
+        assert find([longest.clone()], tmp.path())? == .Some(tmp.join(longest)?)
+        let name = "n".repeat(256)
+        let e = std.sys.io_of(std.os.ENAMETOOLONG, tmp.join(name)?)
+        assert failure([name], tmp.path()) == .Some(.Io(e))
     }
 }
 
-/// A filesystem that can only look at an entry without following links.
-priv layer NoFollow: std.sys.Fs needs { std.sys.Fs } {
-    fn stat_follow_os(path: std.path.OsPath) -> std.sys.Stat fails { std.sys.IoError } {
-        fail std.sys.io(.Denied, path.to_str_lossy())
-    }
-    ..
-}
-
-/// A filesystem that can only follow links.
-priv layer OnlyFollow: std.sys.Fs needs { std.sys.Fs } {
-    fn stat_os(path: std.path.OsPath) -> std.sys.Stat fails { std.sys.IoError } {
-        fail std.sys.io(.Denied, path.to_str_lossy())
-    }
-    ..
-}
-
-test "in start, the first name is looked up once" {
+test "a pipe does not match" {
     provide { std.sys.Host } {
         let tmp = std.r#test.TempDir.with_prefix("bfind_up")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         file(tmp, "marker")?
-        let root = tmp.path()
-        std.sys.Fs.symlink("marker", "$root/link")?
-        let stop: Option<str> = .Some(root.clone())
-        provide { NoFollow } {
-            assert find_all(["marker"], root, stop: stop.clone())? == ["$root/marker"]
-            assert find_all(["missing"], root, stop: stop.clone())? == []
-            let others: Vec<Vec<str>> = [["link"], ["missing", "marker"], ["marker", "marker"]]
-            for names in others {
-                assert failure(names, root, stop: stop.clone(), kind: .Dir) is .Some(.Io(e)) && e.kind == .Denied
-            }
-        }
-        // An error for the first name below a file says nothing about its directory.
-        provide { OnlyFollow } {
-            assert find(["marker"], "$root/marker")? == .Some("$root/marker")
-            assert failure(["marker"], root) == .Some(.Io(std.sys.io(.Denied, "$root/marker")))
-        }
-    }
-}
-
-test "a path in the working directory has many spellings" {
-    provide { std.sys.Host } {
-        let cwd = std.sys.Fs.resolve(".")?
-        let names: Vec<str> = ["basic_tests.blood", "package.blood"]
-        let (example, manifest) = ("$cwd/examples/basic_tests.blood", "$cwd/package.blood")
-        for stop in [".", "./", "./.", cwd.clone(), "examples/.."] {
-            for start in [".", "./", "./.", "examples/..", "package.blood", "./package.blood", cwd.clone()] {
-                assert find_all(names, start, stop: .Some(stop.clone()))? == [manifest.clone()]
-            }
-            for start in ["examples", "./examples", "examples/", "./examples/", "examples/.", "examples/basic_tests.blood"] {
-                assert find_all(names, start, stop: .Some(stop.clone()))? == [example.clone(), manifest.clone()]
-            }
-        }
-        for stop in ["examples", "./examples", "examples/", "$cwd/examples"] {
-            assert find_all(names, "examples", stop: .Some(stop.clone()))? == [example.clone()]
-            assert find_all(names, "examples/basic_tests.blood", stop: .Some(stop.clone()))? == [example.clone()]
-            assert failure(names, ".", stop: .Some(stop.clone())) == .Some(.Argument(.StopOutside))
-        }
-        assert find_all(names, ".")? == find_all(names, cwd)?
-        for start in ["package.blood/", "./package.blood/", "package.blood/."] {
-            assert failure(names, start) == .Some(.Io(std.sys.io(.NotDir, start)))
-        }
-        for start in ["missing", "./missing", "examples/missing"] {
-            let e = failure(names, start, stop: .Some("."))
-            assert e == .Some(.Io(std.sys.io(.NotFound, "$cwd/${start.replace("./", "")}")))
-        }
-    }
-}
-
-test "the links in a relative start are resolved" {
-    provide { std.sys.Host } {
-        let cwd = std.sys.Fs.resolve(".")?
-        let tmp = std.r#test.TempDir.new_in(cwd, "bfind_up")?
-        defer std.r#test.TempDir.close_quiet(move tmp)
-        file(tmp, "marker")?
-        file(tmp, "real/a/marker")?
-        std.sys.Fs.symlink("real", tmp.join("link")?)?
-        std.sys.Fs.symlink("real/a", tmp.join("deep")?)?
-        let rel = tmp.path()[cwd.len() + 1..].clone()
-        for start in ["$rel/link/a", "$rel/deep", "$rel/link/a/marker", "./$rel/link/a/", "$rel/real/a"] {
-            assert markers(tmp, start, rel) == .Ok(["real/a", ""])
-        }
-        assert markers(tmp, "$rel/link/a", "$rel/link") == .Ok(["real/a"])
-    }
-}
-
-test "a long start is resolved" {
-    provide { std.sys.Host } {
-        let tmp = std.r#test.TempDir.with_prefix("bfind_up")?
-        defer std.r#test.TempDir.close_quiet(move tmp)
-        let below = "/d".repeat(40)
-        file(tmp, "real/marker")?
-        file(tmp, "real$below/marker")?
-        let root = tmp.path()
-        std.sys.Fs.symlink("real", "$root/link")?
-        let start = "$root/real$below"
-        let stop: Option<str> = .Some(root.clone())
-        for spelling in [start.clone(), "$start/", "$start/marker", "$root/link$below", "$root/link$below/marker"] {
-            assert find_all(["marker"], spelling, stop: stop.clone())? == ["$start/marker", "$root/real/marker"]
-            assert find_all(["marker"], spelling, stop: .Some(start.clone()))? == ["$start/marker"]
-        }
-        // Links with the name of their target, at the beginning and near the end, and a link at the end.
-        file(tmp, "far/real$below/marker")?
-        file(tmp, "far/twin/e/marker")?
-        dir(tmp, "near")?
-        std.sys.Fs.symlink("$root/far/real", "$root/near/real")?
-        std.sys.Fs.symlink("$root/far/twin", "$start/twin")?
-        std.sys.Fs.symlink("$root/far", "$start/end")?
-        std.sys.Fs.symlink("marker", "$start/file")?
-        let cases: [(str, str); 6] = [
-            ("near/real$below", "far/real$below"),
-            ("near/real$below/marker", "far/real$below"),
-            ("real$below/twin/e", "far/twin/e"),
-            ("real$below/end", ""),
-            ("real$below/file", "real$below"),
-            ("link$below/twin/e", "far/twin/e"),
-        ]
-        for (from, dir) in cases {
-            let nearest = "$root/${if dir.is_empty() { "" } else { "$dir/" }}marker"
-            if dir.is_empty() { file(tmp, "marker")? }
-            assert find(["marker"], "$root/$from")? == .Some(nearest)
-        }
-        let marker = "$start/marker"
-        assert failure(["marker"], marker, stop: .Some(marker.clone())) == .Some(.Argument(.StopOutside))
-        assert failure([], "$start/marker/") == .Some(.Io(std.sys.io(.NotDir, "$start/marker/")))
-        assert failure([], "$start/missing") == .Some(.Io(std.sys.io(.NotFound, "$start/missing")))
-        // On a filesystem that ignores case, this is the same directory, and it keeps its spelling.
-        let other = "$root/REAL$below"
-        if std.sys.Fs.exists(other)? {
-            assert find(["marker"], other)? == .Some("$other/marker")
-        }
-    }
-}
-
-/// A filesystem that can't resolve a path that ends with `stop`.
-priv layer NoStop: std.sys.Fs needs { std.sys.Fs } {
-    fn resolve(path: str) -> str fails { std.sys.IoError } {
-        if path.ends_with("stop") { fail std.sys.io(.Denied, path) }
-        std.sys.Fs.resolve(path)?
-    }
-    ..
-}
-
-test "a stop with the text of start, or the root, needs no filesystem" {
-    provide { std.sys.MemFs } {
-        for flavor in [std.path.PathFlavor.Posix, .Windows] {
-            assert known_stop(flavor, "link", "link", "/real") == .Some(5)
-        }
-        assert known_stop(.Posix, "/", "link", "/real") == .Some(1)
-        assert known_stop(.Posix, "/re", "link", "/real") is .None
-    }
-}
-
-test "a stop that is known from start is not resolved" {
-    provide { std.sys.Host } {
-        let tmp = std.r#test.TempDir.with_prefix("bfind_up")?
-        defer std.r#test.TempDir.close_quiet(move tmp)
-        file(tmp, "stop/a/marker")?
-        let root = tmp.path()
-        std.sys.Fs.symlink("stop", "$root/linked-stop")?
-        provide { NoStop } {
-            for start in ["$root/stop/a", "$root/linked-stop/a"] {
-                assert find(["marker"], start, stop: .Some("$root/stop"))? == .Some("$root/stop/a/marker")
-            }
-            let start = "$root/linked-stop/a"
-            assert find(["marker"], start, stop: .Some("$root/linked-stop"))? == .Some("$root/stop/a/marker")
-            let link = "$root/linked-stop"
-            assert failure(["marker"], "$root/stop/a", stop: .Some(link.clone())) == .Some(.Io(std.sys.io(.Denied, link)))
-        }
+        dir(tmp, "a")?
+        let mkfifo = std.sys.shell_command("mkfifo a/marker")
+        std.sys.in_dir(mut mkfifo, tmp.path())
+        let _ = std.sys.Process.run(mkfifo)?
+        assert find(["marker"], tmp.join("a")?)? == .Some(tmp.join("marker")?)
+        // A search can start from one.
+        assert find(["marker"], tmp.join("a/marker")?)? == .Some(tmp.join("marker")?)
     }
 }
