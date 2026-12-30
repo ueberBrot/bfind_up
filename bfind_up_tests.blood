@@ -638,6 +638,16 @@ priv layer NoStop: std.sys.Fs needs { std.sys.Fs } {
     ..
 }
 
+test "a stop with the text of start, or the root, needs no filesystem" {
+    provide { std.sys.MemFs } {
+        for flavor in [std.path.PathFlavor.Posix, .Windows] {
+            assert known_stop(flavor, "link", "link", "/real") == .Some(5)
+        }
+        assert known_stop(.Posix, "/", "link", "/real") == .Some(1)
+        assert known_stop(.Posix, "/re", "link", "/real") is .None
+    }
+}
+
 test "a stop that is known from start is not resolved" {
     provide { std.sys.Host } {
         let tmp = std.r#test.TempDir.with_prefix("bfind_up")?

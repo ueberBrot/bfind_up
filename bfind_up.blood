@@ -200,16 +200,15 @@ priv fn matches(found: Result<std.sys.FileKind, std.sys.IoError>, kind: Kind) ->
     }
 }
 
-/// What `path` is, or `.None` if a part after `from` is a link or can't be examined.
-priv fn kind_without_links(path: str, from: u64) -> Option<std.sys.FileKind> needs { std.sys.Fs } {
-    let kind: std.sys.FileKind = .Dir
+/// Whether each part of `path` after `from` can be examined and is no link.
+priv fn has_no_links(path: str, from: u64) -> bool needs { std.sys.Fs } {
     let end = from
     while end < path.len() {
         end = std.text.find_byte_in(path, end + 1, path.len(), '/')
-        kind = (try std.sys.Fs.stat(path[..end].clone())).ok()?.kind
-        if kind == .Symlink { return .None }
+        let found = (try std.sys.Fs.stat(path[..end].clone())).ok()
+        if found.is_none() || found is .Some(it) && it.kind == .Symlink { return false }
     }
-    .Some(kind)
+    true
 }
 
 /// The length of the resolved `stop` in the resolved `start`, if that is known without `resolve`.
@@ -223,7 +222,7 @@ priv fn known_stop(flavor: std.path.PathFlavor, stop: str, start: str, from: str
     let rest: view str = start[stop.len() + 1..]
     // Each part of `rest` costs a `stat`, which takes up to two times longer than a `readlink`.
     if rest.count("/") * 2 >= stop.count("/") { return .None }
-    if !from.ends_with("/$rest") || kind_without_links(start, stop.len()) is .None { return .None }
+    if !from.ends_with("/$rest") || !has_no_links(start, stop.len()) { return .None }
     .Some(std.num.max(from.len() - rest.len() - 1, 1))
 }
 
