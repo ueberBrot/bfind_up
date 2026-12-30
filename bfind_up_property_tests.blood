@@ -179,8 +179,9 @@ priv fn describe(tree: Tree, path: str, at: str) -> str {
     if entry_at(tree, path) is .Some(.Link(_)) { "link to a $what" } else { what }
 }
 
-/// Two names with a common beginning, one that only looks like `..`, and one that is not ASCII.
-priv const NAMES: [str; 4] = ["x.fu", "x.fu2", "..fu", "ü"]
+/// Two names with a common beginning, one that only looks like `..`, and one that is not ASCII. The
+/// real parents of the temporary folder are searched too, so nothing else should have these names.
+priv const NAMES: [str; 4] = ["x.bfind_up", "x.bfind_up2", "..bfind_up", "ü.bfind_up"]
 
 priv const MODES: [u32; 4] = [0o700, 0o300, 0o600, 0]
 
