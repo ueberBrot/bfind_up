@@ -129,7 +129,7 @@ test "a relative start gives an absolute result" {
     provide { std.sys.Host } {
         let manifest = std.sys.Fs.resolve("package.blood")?
         assert std.path.is_abs(manifest)
-        for start in [".", "examples", "./examples/../examples/"] {
+        for start in [".", "src/examples", "./src/../src/"] {
             assert find(["package.blood"], start, stop: .Some("."))? == .Some(manifest.clone())
         }
     }
