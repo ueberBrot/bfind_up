@@ -5,7 +5,7 @@ A Blood library that finds files and directories with a given name. It searches 
 ## Install
 
 ```sh
-blood pkg add github:ueberBrot/bfind_up@v0.1.0 --caps Fs
+blood pkg add github:ueberBrot/bfind_up@v0.0.1 --caps Fs
 ```
 
 The library needs only the `Fs` capability and has no dependencies. It is tested with Blood 0.0.26 on macOS and Linux. Windows is untested.
