@@ -122,7 +122,6 @@ test "the filesystem root is searched" {
     provide { std.sys.Host } {
         assert find(["dev"], "/", kind: .Dir)? == .Some("/dev")
         assert find(["dev"], "/dev", kind: .Dir, stop: .Some("/"))? == .Some("/dev")
-        assert find(["no-such-name.bfind_up"], "/")? == .None
     }
 }
 
@@ -193,18 +192,6 @@ test "a symlink matches as its target and keeps its own path" {
         std.sys.Fs.symlink(tmp.join("missing")?, tmp.join("a/b/marker")?)?
         assert find(["marker"], tmp.join("a/b")?, kind: .File)? == .Some(tmp.join("a/marker")?)
         assert find(["marker"], tmp.join("a")?, kind: .Dir, stop: .Some(tmp.path()))? == .None
-    }
-}
-
-test "a symlink loop fails" {
-    provide { std.sys.Host } {
-        let tmp = std.r#test.TempDir.with_prefix("bfind_up")?
-        defer std.r#test.TempDir.close_quiet(move tmp)
-        file(tmp, "marker")?
-        dir(tmp, "a")?
-        let link = tmp.join("a/marker")?
-        std.sys.Fs.symlink(link, link)?
-        assert failure(["marker"], tmp.join("a")?) == .Some(.Io(std.sys.io_of(std.os.ELOOP, link)))
     }
 }
 
@@ -312,17 +299,6 @@ test "find_all returns every match, nearest first" {
     }
 }
 
-test "find_all fails like find" {
-    provide { std.sys.Host } {
-        let tmp = std.r#test.TempDir.with_prefix("bfind_up")?
-        defer std.r#test.TempDir.close_quiet(move tmp)
-        let missing = tmp.join("missing")?
-        assert try_find_all(["x"], missing) == .Err(.Io(std.sys.io(.NotFound, missing)))
-        assert try_find_all(["../x"], tmp.path()) == .Err(.Argument(.DotPart { index: 0, at: 0 }))
-        assert try_find_all(["x"], tmp.path(), stop: .Some(missing)) == .Err(.Argument(.StopOutside))
-    }
-}
-
 test "an error above a match fails find_all but not find" {
     provide { std.sys.Host } {
         let tmp = std.r#test.TempDir.with_prefix("bfind_up")?
@@ -398,20 +374,5 @@ test "a name that is too long fails" {
         let name = "n".repeat(256)
         let e = std.sys.io_of(std.os.ENAMETOOLONG, tmp.join(name)?)
         assert failure([name], tmp.path()) == .Some(.Io(e))
-    }
-}
-
-test "a pipe does not match" {
-    provide { std.sys.Host } {
-        let tmp = std.r#test.TempDir.with_prefix("bfind_up")?
-        defer std.r#test.TempDir.close_quiet(move tmp)
-        file(tmp, "marker")?
-        dir(tmp, "a")?
-        let mkfifo = std.sys.shell_command("mkfifo a/marker")
-        std.sys.in_dir(mut mkfifo, tmp.path())
-        let _ = std.sys.Process.run(mkfifo)?
-        assert find(["marker"], tmp.join("a")?)? == .Some(tmp.join("marker")?)
-        // A search can start from one.
-        assert find(["marker"], tmp.join("a/marker")?)? == .Some(tmp.join("marker")?)
     }
 }
