@@ -17,7 +17,7 @@ priv enum Failure {
     Io(std.sys.IoError)
 }
 
-priv fn try_find(names: [str], start: str, options: Options = .{}) -> Result<Option<str>, Failure> needs { std.sys.Fs } {
+priv fn try_find(names: [str], start: str, options: Options) -> Result<Option<str>, Failure> needs { std.sys.Fs } {
     try { .Ok(find(names, start, options)?) } catch {
         std.sys.IoError { kind, path } => .Err(.Io(std.sys.io(kind, path))),
         e => .Err(.Argument(e)),
@@ -160,7 +160,7 @@ test "a search from a file begins in its directory" {
         let start = tmp.join("a/start.txt")?
         assert find(["marker"], start, stop: .Some(tmp.join("a")?))? == .Some(tmp.join("a/marker")?)
         // Not a directory, so neither can be the first searched directory. `/dev/null` is a device.
-        for path in [start.clone(), "/dev/null"] {
+        for path in [start, "/dev/null"] {
             assert failure(["marker"], path, stop: .Some(path.clone())) == .Some(.Argument(.StopOutside))
         }
     }
@@ -277,7 +277,7 @@ test "find_all returns every match, nearest first" {
         file(tmp, "a/b/y")?
         file(tmp, "a/b/x")?
         let start = tmp.join("a/b")?
-        let stop: Option<str> = .Some(tmp.path().clone())
+        let stop: Option<str> = .Some(tmp.path())
         assert find_all(["y", "x"], start, stop: stop.clone())?
             == [tmp.join("a/b/y")?, tmp.join("a/b/x")?, tmp.join("a/x")?, tmp.join("x")?]
         assert find_all(["x"], start, kind: .File, stop: stop.clone())? == [tmp.join("a/b/x")?, tmp.join("x")?]
@@ -323,10 +323,10 @@ test "a start or stop with a symlink that is not UTF-8 is invalid" {
         std.sys.in_dir(mut ln, tmp.path())
         let _ = std.sys.Process.run(ln)?
         let link = tmp.join("link")?
-        for (start, stop) in [(link.clone(), "/"), (tmp.path().clone(), link.clone())] {
+        for (start, stop) in [(link.clone(), "/"), (tmp.path(), link.clone())] {
             assert failure(["marker"], start, stop: .Some(stop.clone())) == .Some(.Io(std.sys.io(.Invalid, link)))
         }
-        assert find(["link"], tmp.path(), stop: .Some(tmp.path().clone()))? == .None
+        assert find(["link"], tmp.path(), stop: .Some(tmp.path()))? == .None
     }
 }
 
@@ -335,7 +335,7 @@ test "the first mistake decides the error" {
         let tmp = std.r#test.TempDir.with_prefix("bfind_up")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         file(tmp, "marker")?
-        let (root, missing, link) = (tmp.path().clone(), tmp.join("missing")?, tmp.join("loop")?)
+        let (root, missing, link) = (tmp.path(), tmp.join("missing")?, tmp.join("loop")?)
         std.sys.Fs.symlink(link, link)?
         for stop in [link.clone(), "."] {
             assert failure(["marker"], missing, stop: .Some(stop.clone())) == .Some(.Io(std.sys.io(.NotFound, missing)))

@@ -2,7 +2,7 @@
 // without the filesystem and without the library. The test with real directories fails for root.
 namespace bfind_up
 
-@derive(Eq, Show)
+@derive(Show)
 priv enum Entry {
     /// Without the search bit, nothing below can be examined. The read bit makes no difference.
     Dir { mode: u32 }
@@ -21,7 +21,7 @@ priv struct Tree {
     /// The directory that holds the random entries.
     base: str,
     /// The way from the working directory to the filesystem root, such as `../../`. Empty in `MemFs`,
-    /// which has no relative paths, permissions or devices.
+    /// where `..` does not lead to the root, and which has no permissions or devices.
     up: str,
     /// The entries of the system, then the random ones from index `planted`.
     nodes: Vec<Node>,
@@ -72,14 +72,11 @@ priv fn follow(tree: Tree, path: str) -> str fails { std.sys.IoError } {
     todo.reverse()
     let at = ""
     let links: u64 = 0
-    while (try todo.pop()).ok() is .Some(part) {
+    while todo.try_pop() is .Some(part) {
         let here = entry_at(tree, at)
         let is_file = here is .Some(.File) | .Some(.Device)
-        if part.is_empty() || part == "." {
-            if is_file && todo.is_empty() { fail std.sys.io(.NotDir, path) }
-            continue
-        }
         if is_file { fail std.sys.io(.NotDir, path) }
+        if part.is_empty() || part == "." { continue }
         if part == ".." {
             if here is .None { fail std.sys.io(.NotFound, path) }
             at = parent_of(at)
@@ -89,8 +86,8 @@ priv fn follow(tree: Tree, path: str) -> str fails { std.sys.IoError } {
         at.push("/$part")
         if entry_at(tree, at) is .Some(.Link(target)) {
             links += 1
-            if links > 40 { fail std.sys.io_of(std.os.ELOOP, path) }
-            at = if target.starts_with("/") { "" } else { parent_of(at) }
+            if links > std.path.MAX_SYMLINKS { fail std.sys.io_of(std.os.ELOOP, path) }
+            at = ""
             let parts = target.split("/")
             parts.reverse()
             todo.append_move(move parts)
@@ -99,13 +96,11 @@ priv fn follow(tree: Tree, path: str) -> str fails { std.sys.IoError } {
     at
 }
 
-priv fn first_dir(tree: Tree, start: str) -> str fails { std.sys.IoError } {
-    let at = follow(tree, start)?
-    match entry_at(tree, at) {
-        .None => fail std.sys.io(.NotFound, at),
-        .Some(.Dir(_)) => at,
-        .Some(_) => parent_of(at),
-    }
+/// `follow` for a path that must exist.
+priv fn follow_existing(tree: Tree, path: str) -> str fails { std.sys.IoError } {
+    let at = follow(tree, path)?
+    if entry_at(tree, at) is .None { fail std.sys.io(.NotFound, at) }
+    at
 }
 
 /// The answer that `find_all` must give. `seen` counts the cases that come up.
@@ -115,15 +110,15 @@ priv fn expect(tree: Tree, q: Query, mut seen: verify.ReachTracker) -> Expected 
         seen.reachable("bad name")
         return Expected { matches, failure: .Some(.Argument(e)) }
     }
-    let dir = first_dir(tree, q.start) catch {
+    let from = follow_existing(tree, q.start) catch {
         e => {
             seen.reachable("start fails: ${e.kind}")
             return Expected { matches, failure: .Some(.Io(e)) }
         }
     }
-    seen.reachable("start is a ${describe(tree, q.start)}")
+    seen.reachable("start is a ${describe(tree, q.start, from)}")
     if !q.start.starts_with("/") { seen.reachable("start is relative") }
-    let dirs = levels(dir)
+    let dirs = levels(if entry_at(tree, from) is .Some(.Dir(_)) { from } else { parent_of(from) })
     if q.stop is .Some(stop) {
         let last = follow(tree, stop) catch {
             e => {
@@ -160,7 +155,7 @@ priv fn expect(tree: Tree, q: Query, mut seen: verify.ReachTracker) -> Expected 
                 .Some(.File) => q.kind != .Dir,
                 .Some(_) | .None => false,
             }
-            seen.reachable("${describe(tree, path)} ${if is_match { "matches" } else { "does not match" }}")
+            seen.reachable("${describe(tree, path, at)} ${if is_match { "matches" } else { "does not match" }}")
             if !is_match { continue }
             if d.is_empty() { seen.reachable("match in the filesystem root") }
             if name.contains("/") { seen.reachable("name with several parts matches") }
@@ -173,9 +168,8 @@ priv fn expect(tree: Tree, q: Query, mut seen: verify.ReachTracker) -> Expected 
     Expected { matches, failure: .None }
 }
 
-/// What `path` is, for `seen`.
-priv fn describe(tree: Tree, path: str) -> str {
-    let at = (try follow(tree, path)).ok() ?? path.clone()
+/// What `path` is, for `seen`. It leads to `at`.
+priv fn describe(tree: Tree, path: str, at: str) -> str {
     let what = match entry_at(tree, at) {
         .Some(.Dir(_)) => "directory",
         .Some(.File) => "file",
@@ -186,9 +180,9 @@ priv fn describe(tree: Tree, path: str) -> str {
 }
 
 /// Two names with a common beginning, one that only looks like `..`, and one that is not ASCII.
-const NAMES: [str; 4] = ["x.fu", "x.fu2", "..fu", "ü"]
+priv const NAMES: [str; 4] = ["x.fu", "x.fu2", "..fu", "ü"]
 
-const MODES: [u32; 4] = [0o700, 0o300, 0o600, 0]
+priv const MODES: [u32; 4] = [0o700, 0o300, 0o600, 0]
 
 priv fn below(mut t: std.Tape, dir: str) -> str {
     "$dir/${NAMES[t.pick(4)]}"
@@ -210,10 +204,7 @@ priv fn draw_target(mut t: std.Tape, tree: Tree, dir: str, link: str) -> str {
         2 | 3 => below(mut t, dir),
         _ => draw_path(mut t, tree),
     }
-    if target.is_empty() { return "/" }
-    if t.bool() || !target.starts_with("${tree.base}/") { return target }
-    let up = "../".repeat(levels(dir).len() - levels(tree.base).len())
-    "./$up${target[tree.base.len() + 1..]}"
+    if target.is_empty() { "/" } else { target }
 }
 
 priv fn draw_tree(mut t: std.Tape, system: Tree) -> Tree {
@@ -244,7 +235,7 @@ priv fn spoil(mut t: std.Tape, mut parts: Vec<str>, bad: [str], index: u64) -> E
     i = std.num.min(i, parts.len())
     let at: u64 = 0
     for part in parts.view_of()[..i] { at += part.len() + 1 }
-    let part = bad[t.pick(bad.len())].clone()
+    let part = bad[t.pick(bad.len())]
     let _ = try parts.insert(i, part.clone())
     match part {
         "" => .EmptyPart { index, at },
@@ -256,7 +247,7 @@ priv fn spoil(mut t: std.Tape, mut parts: Vec<str>, bad: [str], index: u64) -> E
     }
 }
 
-/// A valid name. Half of them are the end of a path in the tree.
+/// A valid name, often the end of a path in the tree.
 priv fn draw_name(mut t: std.Tape, tree: Tree) -> Vec<str> {
     let path = if t.bool() { draw_path(mut t, tree) } else { "" }
     if path.len() <= tree.base.len() { return [NAMES[t.pick(4)].clone()] }
@@ -292,7 +283,7 @@ priv fn draw_query(mut t: std.Tape, tree: Tree) -> Query {
     let start = draw_spelling(mut t, tree, path)
     let stop: Option<str> = .None
     if t.pick(4) != 0 {
-        let dirs = levels((try follow(tree, start)).ok() ?? tree.base.clone())
+        let dirs = levels(follow(tree, start) ?? tree.base.clone())
         let path = if t.bool() { draw_path(mut t, tree) } else { dirs[std.num.min(t.pick(8), dirs.len() - 1)].clone() }
         stop = .Some(draw_spelling(mut t, tree, path))
     }
@@ -337,36 +328,25 @@ priv fn agrees(q: Query, want: Expected) -> bool needs { std.sys.Fs } {
 
 /// Creates one random tree and searches it a few times.
 priv fn holds(mut t: std.Tape, system: Tree, mut seen: verify.ReachTracker) -> bool needs { std.sys.Fs } {
-    trial(mut t, system, mut seen) catch {
-        e => {
-            t.show("the tree can't be created", e)
-            false
-        }
-    }
-}
-
-priv fn trial(mut t: std.Tape, system: Tree, mut seen: verify.ReachTracker) -> bool
-    needs { std.sys.Fs }
-    fails { std.sys.IoError }
-{
     let tree = draw_tree(mut t, system)
-    let planted = tree.nodes.slice(tree.planted, tree.nodes.len())
+    let planted = tree.nodes.view_of()[tree.planted..]
     for node in planted { t.show(node.path, node.entry) }
     // What is left would break the next trials.
     defer clear(planted)
-    plant(planted)?
-    let ok = true
+    if (try plant(planted)).err() is .Some(e) {
+        t.show("the tree can't be created", e)
+        return false
+    }
     for _ in 0..=t.pick(8) {
         let q = draw_query(mut t, tree)
         let want = expect(tree, q, mut seen)
-        ok = agrees(q, want)
-        if !ok {
+        if !agrees(q, want) {
             t.show("query", q)
             t.show("expected", want)
-            break
+            return false
         }
     }
-    ok
+    true
 }
 
 /// A tracker that fails unless the random input reaches all `cases`.
@@ -422,8 +402,8 @@ test "a search returns what the tree contains" {
         dirs.push("/dev")
         let nodes: Vec<Node> = [Node { path: "/dev/null", entry: .Device }]
         for path in move dirs { nodes.push(Node { path, entry: .Dir(0o700) }) }
-        let up = "../".repeat(levels(cwd).len() - 1)
-        let system = Tree { base: tmp.path().clone(), up, planted: nodes.len(), nodes }
+        let up = "../".repeat(cwd.count("/"))
+        let system = Tree { base: tmp.path(), up, planted: nodes.len(), nodes }
         verify.property(seed: 1, trials: 300) { mut t => holds(mut t, system, mut seen) }
     }
     seen.assert_all()
