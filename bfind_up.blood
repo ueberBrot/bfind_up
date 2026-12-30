@@ -49,7 +49,8 @@ impl Show for Error {
 /// that comes first in `names` wins.
 ///
 /// `options.stop` is searched too. It must be the first searched directory or one of its parents.
-/// The resolved paths are compared as text, so spell `start` and `stop` the same way.
+/// Anything else is `StopOutside`, also a path that does not exist. The resolved paths are compared
+/// as text, so spell `start` and `stop` the same way.
 ///
 /// `start` and `stop` can be relative to the working directory. Their symlinks are resolved before
 /// the search, so the result is absolute and the parents are the real ones. If the match itself is
@@ -57,11 +58,13 @@ impl Show for Error {
 ///
 /// A name can have several parts, such as `.config/app.toml`. It can't be empty or absolute, and it
 /// can't contain `.` or `..` parts or a NUL byte. On Windows, it can't contain `\` or `:` either.
-/// Windows also refuses a part that ends with `.` or a space, and the search fails with `Invalid`.
+/// Windows also refuses a part that ends with `.` or a space, and the search fails with `Invalid`,
+/// unless `start` is a `\\?\` path.
 ///
 /// Fails with `Error` for a name or a `stop` that breaks the rules above. A bad name fails before
 /// the search. Fails with `IoError` for a problem in the filesystem:
-/// - `NotFound` if `start` does not exist, or `NotDir` if its path uses a file as a directory.
+/// - `NotFound` if `start` does not exist, or if `start` or `stop` is empty.
+/// - `NotDir` if `start` or `stop` uses a file as a directory.
 /// - `Invalid` if `start` or `stop` contains a NUL byte, or if a path that is not UTF-8 comes up
 ///   while they are resolved.
 /// - The error of the filesystem, such as `Denied`, if `start`, `stop` or a candidate can't be
@@ -152,7 +155,7 @@ priv fn matches(path: str, kind: Kind) -> bool needs { std.sys.Fs } fails { std.
     let found = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) catch {
         // `NotDir`: the name has several parts, and one that must be a directory is a file.
         std.sys.IoError { kind: .NotFound | .NotDir, .. } => return false
-        e => fail e
+        _ => ?
     }
     match kind {
         .File => found.kind == .File,
