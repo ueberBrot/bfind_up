@@ -76,7 +76,8 @@ pub fn find(names: [str], start: str, options: Options = .{}) -> Option<str>
     needs { std.sys.Fs }
     fails { Error, std.sys.IoError }
 {
-    search(names, start, options, true)?.get_cloned(0)
+    let found = search(names, start, options, true)?
+    found.try_pop()
 }
 
 /// Returns the paths of all matches for `names`, or an empty `Vec` if there is no match.
