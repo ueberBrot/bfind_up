@@ -140,9 +140,9 @@ priv fn expect(tree: Tree, q: Query, mut seen: verify.ReachTracker) -> Expected 
         dirs.truncate(i + 1)
     }
     for d in dirs {
-        if entry_at(tree, d) is .Some(.Dir(0o300)) { seen.reachable("directory without read permission") }
         let before = matches.len()
         for name in q.names {
+            if entry_at(tree, d) is .Some(.Dir(0o300)) { seen.reachable("directory without read permission") }
             let path = "$d/$name"
             let at = follow(tree, path) catch {
                 std.sys.IoError { kind: .NotDir, .. } => {
@@ -151,7 +151,7 @@ priv fn expect(tree: Tree, q: Query, mut seen: verify.ReachTracker) -> Expected 
                 }
                 e => {
                     seen.reachable("candidate fails: ${e.kind}")
-                    if !matches.is_empty() { seen.reachable("error above a match") }
+                    if before > 0 { seen.reachable("error above a match") }
                     return Expected { matches, failure: .Some(.Io(e)) }
                 }
             }
