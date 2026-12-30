@@ -22,10 +22,8 @@ namespace examples.basic
 
 test "find the package manifest above this folder" {
     provide { std.sys.Host } {
-        match bfind_up.find(["package.blood"], "examples", kind: .File)? {
-            .Some(path) => assert path.ends_with("/package.blood"),
-            .None => assert false,
-        }
+        let assert .Some(path) = bfind_up.find(["package.blood"], "examples", kind: .File)?
+        assert path.ends_with("/package.blood")
     }
 }
 ```
