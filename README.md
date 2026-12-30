@@ -13,7 +13,7 @@ A Blood library that finds files and directories by name in a directory and its 
 blood pkg add github:ueberBrot/bfind_up@v0.0.1 --caps Fs
 ```
 
-You need Blood 0.0.26. The library has no dependencies and needs only the capability `Fs`. It is tested on macOS and Linux, but not on Windows.
+You need Blood 0.0.27. The library has no dependencies and needs only the capability `Fs`. It is tested on macOS and Linux, but not on Windows.
 
 ## Example
 
