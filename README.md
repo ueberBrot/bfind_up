@@ -57,7 +57,7 @@ pub fn find_all(names: [str], start: str, options: Options = .{}) -> Vec<str>
 
 ## Errors
 
-- `Error`: a name or `stop` breaks a rule. For a name, the message says which one and where.
+- `Error`: `EmptyPart`, `DotPart` or `BadByte` for a name that breaks a rule, and `StopOutside` for such a `stop`. For a name, the message says which one and where.
 - `std.sys.IoError`: a problem in the filesystem, such as `NotFound` for a missing `start`, or `Denied`. It ends the search. `find_all` then returns nothing, also if it already found matches.
 
 If nothing matches, the result is `.None` or an empty `Vec`.
