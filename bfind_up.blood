@@ -128,17 +128,16 @@ priv fn search(names: [str], start: str, options: Options, first_only: bool) -> 
 /// `index` is the position of `name` in `names`.
 priv fn check_name(flavor: std.path.PathFlavor, name: str, index: u64) fails { Error } {
     let at: u64 = 0
-    for part in name.split_views("/") {
-        if part.is_empty() { fail .EmptyPart { index, at } }
-        if part == "." || part == ".." { fail .DotPart { index, at } }
-        for i in 0..part.len() {
-            let byte = part.byte(i)
+    while at <= name.len() {
+        let end = std.text.find_byte_in(name, at, name.len(), '/')
+        if at == end { fail .EmptyPart { index, at } }
+        if name[at..end] is "." | ".." { fail .DotPart { index, at } }
+        for i in at..end {
+            let byte = name.byte(i)
             // On Windows, `\` also separates parts, and `:` can select another drive.
-            if byte == 0 || (flavor == .Windows && (byte == '\\' || byte == ':')) {
-                fail .BadByte { index, at: at + i, byte }
-            }
+            if byte == 0 || (flavor == .Windows && byte is '\\' | ':') { fail .BadByte { index, at: i, byte } }
         }
-        at += part.len() + 1
+        at = end + 1
     }
 }
 
