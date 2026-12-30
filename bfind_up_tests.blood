@@ -264,6 +264,7 @@ test "an error says what is wrong and where" {
         (.BadByte { index: 0, at: 4, byte: 0 }, "names[0] contains a NUL byte at byte 4"),
         (.BadByte { index: 0, at: 1, byte: '\\' }, "names[0] contains `\\` at byte 1"),
         (.BadByte { index: 0, at: 1, byte: ':' }, "names[0] contains `:` at byte 1"),
+        (.StopOutside, "stop is not one of the searched directories"),
     ]
     for (e, text) in cases { assert "$e".split(";")[0] == text }
 }
