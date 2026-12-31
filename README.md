@@ -1,5 +1,7 @@
 # bfind_up
 
+[![BloodPkg](https://bloodpkg.org/badge/ueberbrot/bfind_up.svg)](https://bloodpkg.org/pkg/ueberbrot/bfind_up/)
+
 A Blood library that finds files and directories by name in a directory and its parents, for example the `package.blood` or `.git` that a path belongs to.
 
 > [!WARNING]
